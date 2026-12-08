@@ -1,5 +1,6 @@
 #include "vitabru/armv7/module_linker.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <exception>
@@ -134,6 +135,7 @@ void write_legacy_import(TestMemory& memory, std::uint32_t address,
     write32(memory, kVirtualBase + 0x448U, kFunctionStub);
     write32(memory, kVirtualBase + 0x450U, kVariableNid);
     write32(memory, kVirtualBase + 0x458U, kVariableSlot);
+    write32(memory, kVariableSlot, 4U << 4U); // Empty but valid variable-reference block.
 }
 
 void write_compact_import(TestMemory& memory, std::uint32_t address) {
@@ -195,6 +197,7 @@ void test_parse_module_info_and_legacy_tables() {
     REQUIRE(importer.imports[0].variables.size() == 1U);
     REQUIRE(importer.imports[0].functions[0].entry_address == kFunctionStub);
     REQUIRE(importer.imports[0].variables[0].entry_address == kVariableSlot);
+    REQUIRE(importer.imports[0].variables[0].variable_relocations.empty());
 }
 
 void test_nid_resolver_creates_function_and_variable_link_plan() {
@@ -229,13 +232,17 @@ void test_missing_strong_imports_are_reported_not_fabricated() {
 
 void test_missing_weak_imports_do_not_block_link_plan() {
     TestMemory memory;
-    const SceModuleImage importer = parse_importer(memory, true);
+    SceModuleImage importer = parse_importer(memory, true);
+    // This fixture focuses on weak functions. Weak variable references still
+    // need resolution because their relocation records contain address values.
+    importer.imports[0].variables.clear();
     const ModuleResolveResult linked =
         SceModuleLinker::resolve_imports(importer, std::span<const SceModuleImage>{});
     REQUIRE(linked.error == ModuleLinkError::None);
     REQUIRE(linked.complete());
-    REQUIRE(linked.unresolved.size() == 2U);
+    REQUIRE(linked.unresolved.size() == 1U);
     REQUIRE(linked.unresolved[0].weak);
+    REQUIRE(linked.unresolved[0].kind == ImportedSymbolKind::Function);
 }
 
 void test_parse_compact_import_record() {
@@ -333,6 +340,79 @@ void test_resolver_selects_highest_compatible_provider_version() {
     REQUIRE(linked.resolved[0].target_address == newer.exports[0].functions[0].address);
 }
 
+void test_variable_reference_parses_format1_and_format2_records() {
+    TestMemory memory;
+    const SceModuleImage importer_base = parse_importer(memory);
+    (void)importer_base;
+
+    // Header size includes the 4-byte header; records follow it.
+    write32(memory, kVariableSlot, 24U << 4U);
+    const std::uint32_t format1 = 1U | (0U << 4U) | (2U << 8U) | (0x1234U << 16U);
+    write32(memory, kVariableSlot + 4U, format1);
+    write32(memory, kVariableSlot + 8U, 0x0C00U);
+    const std::uint32_t format2 = 2U | (0U << 4U) | (3U << 8U);
+    write32(memory, kVariableSlot + 12U, format2);
+    write32(memory, kVariableSlot + 16U, 0x0C04U);
+    write32(memory, kVariableSlot + 20U, 0x89ABCDEFU);
+
+    const std::array<LoadedSegmentInfo, 1U> segments{memory.segment};
+    const auto result = SceModuleLinker::parse(
+        memory.virtual_memory, kModuleInfoImporter, segments);
+    REQUIRE(static_cast<bool>(result));
+    REQUIRE(result.image.imports.size() == 1U);
+    REQUIRE(result.image.imports[0].variables.size() == 1U);
+    const auto& refs = result.image.imports[0].variables[0].variable_relocations;
+    REQUIRE(refs.size() == 2U);
+    REQUIRE(refs[0].patch_address == kVirtualBase + 0x0C00U);
+    REQUIRE(refs[0].code == 2U);
+    REQUIRE(refs[0].addend == 0x1234U);
+    REQUIRE(refs[1].patch_address == kVirtualBase + 0x0C04U);
+    REQUIRE(refs[1].code == 3U);
+    REQUIRE(refs[1].addend == 0x89ABCDEFU);
+
+    const ModuleResolveResult plan =
+        SceModuleLinker::resolve_imports(result.image, std::span<const SceModuleImage>{});
+    REQUIRE(plan.unresolved.size() == 2U);
+    const auto variable = std::find_if(plan.unresolved.begin(), plan.unresolved.end(),
+        [](const UnresolvedSymbolImport& item) { return item.kind == ImportedSymbolKind::Variable; });
+    REQUIRE(variable != plan.unresolved.end());
+    REQUIRE(variable->variable_relocations.size() == 2U);
+    REQUIRE(!plan.complete());
+}
+
+void test_variable_reference_reserved_bits_and_unknown_formats_fail_closed() {
+    TestMemory memory;
+    (void)parse_importer(memory);
+    write32(memory, kVariableSlot, (4U << 4U) | 1U);
+    const std::array<LoadedSegmentInfo, 1U> segments{memory.segment};
+    auto result = SceModuleLinker::parse(
+        memory.virtual_memory, kModuleInfoImporter, segments);
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(result.error == ModuleLinkError::InvalidVariableRelocation);
+
+    write32(memory, kVariableSlot, 8U << 4U);
+    write32(memory, kVariableSlot + 4U, 3U); // format 3 is not a variable-ref format
+    write32(memory, kVariableSlot + 8U, 0U);
+    result = SceModuleLinker::parse(
+        memory.virtual_memory, kModuleInfoImporter, segments);
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(result.error == ModuleLinkError::UnsupportedVariableRelocation);
+}
+
+void test_variable_reference_patch_bounds_are_validated() {
+    TestMemory memory;
+    (void)parse_importer(memory);
+    write32(memory, kVariableSlot, 12U << 4U);
+    const std::uint32_t format1 = 1U | (0U << 4U) | (2U << 8U);
+    write32(memory, kVariableSlot + 4U, format1);
+    write32(memory, kVariableSlot + 8U, 0x3FFDU);
+    const std::array<LoadedSegmentInfo, 1U> segments{memory.segment};
+    const auto result = SceModuleLinker::parse(
+        memory.virtual_memory, kModuleInfoImporter, segments);
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(result.error == ModuleLinkError::InvalidVariableRelocation);
+}
+
 void test_duplicate_provider_library_is_rejected() {
     TestMemory memory;
     const SceModuleImage provider = parse_provider(memory);
@@ -358,6 +438,9 @@ int main() {
         {"exact library name match", test_resolver_requires_exact_library_name},
         {"minimum import version", test_resolver_rejects_provider_below_import_minimum_version},
         {"highest compatible provider version", test_resolver_selects_highest_compatible_provider_version},
+        {"variable format 1 and 2 relocation references", test_variable_reference_parses_format1_and_format2_records},
+        {"variable reference reserved and format validation", test_variable_reference_reserved_bits_and_unknown_formats_fail_closed},
+        {"variable reference patch bounds", test_variable_reference_patch_bounds_are_validated},
         {"duplicate provider library", test_duplicate_provider_library_is_rejected},
     };
     unsigned passed = 0U;
