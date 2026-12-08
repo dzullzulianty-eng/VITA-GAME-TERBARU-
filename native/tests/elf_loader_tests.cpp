@@ -125,6 +125,7 @@ std::vector<std::uint8_t> make_fself(std::uint64_t compression = 1U,
 
     write_elf_header(file, elf_offset, elf_type, kCodeVaddr, 0x34U, 2U);
     write_phdr(file, phdr_offset, {0x1000U, kCodeVaddr, 4U, 0x1000U, 5U, 0x1000U});
+    put32(file, phdr_offset + 0x0CU, 0x100U); // p_paddr is module-info offset within PT_LOAD payload
     write_phdr(file, phdr_offset + 32U, {0x2000U, kDataVaddr, 4U, 0x1000U, 6U, 0x1000U});
 
     // SELF segment-info records contain the actual file payload offsets.
@@ -274,6 +275,7 @@ void test_fself_uses_segment_info_payload_offsets() {
     REQUIRE(static_cast<bool>(loaded));
     REQUIRE(loaded.format == ExecutableFormat::VitaSelf);
     REQUIRE(loaded.elf_type == 0xFE00U);
+    REQUIRE(loader.module_info_address() == kCodeVaddr + 0x100U);
     REQUIRE(virtual_memory.fetch32(kCodeVaddr, MemoryPrivilege::User) == kMovR0_42);
     REQUIRE(virtual_memory.read32(kDataVaddr, MemoryPrivilege::User) == 0x12345678U);
 }
@@ -471,6 +473,25 @@ void test_relocation_rejects_bad_thumb_opcode() {
     REQUIRE(vm.mapping_count() == 0U);
 }
 
+
+void test_relocatable_module_without_start_can_be_loaded_as_library() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config(); cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    auto velf = make_relocatable_elf();
+    put32(velf, 0x1000U + 0x44U, 0U); // PRX exports libraries but has no module_start
+    const LoadResult result = loader.load(velf);
+    REQUIRE(static_cast<bool>(result));
+    REQUIRE(!result.has_entry_point);
+    REQUIRE(result.entry_point == 0U);
+    REQUIRE(loader.module_info_address() == 0x81000000U);
+    bool rejected_cpu_start = false;
+    Armv7Cpu cpu(vm);
+    try { loader.initialize_cpu(cpu); }
+    catch (const std::logic_error&) { rejected_cpu_start = true; }
+    REQUIRE(rejected_cpu_start);
+}
+
 void test_truncated_and_non_arm_elf_rejected() {
     {
         PhysicalMemory physical; VirtualMemory vm(physical);
@@ -607,6 +628,7 @@ int main() {
         {"Thumb BL relocation", test_relocatable_vita_elf_patches_thumb_bl},
         {"ARM relocation opcode validation", test_relocation_rejects_bad_arm_opcode_and_rolls_back},
         {"Thumb relocation opcode validation", test_relocation_rejects_bad_thumb_opcode},
+        {"load PRX without module_start", test_relocatable_module_without_start_can_be_loaded_as_library},
         {"truncated/non-ARM ELF rejection", test_truncated_and_non_arm_elf_rejected},
         {"program-header/segment bounds", test_bad_program_header_and_segment_ranges_rejected},
         {"entrypoint/overlapping page rejection", test_non_executable_entry_and_overlapping_pages_rejected},

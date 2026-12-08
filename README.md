@@ -1,6 +1,6 @@
 # VITA BRU
 
-Android-first PlayStation Vita emulator project using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, physical/virtual memory primitives, and an ELF/SELF loader with a bounded subset of Vita relocations and compressed FSELF support. It is not yet a runnable PS Vita emulator and does not include an Android APK, full Vita kernel/HLE, PowerVR renderer, audio backend, or game installer.
+Android-first PlayStation Vita emulator project using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, physical/virtual memory primitives, and an initial ELF/SELF executable loader foundation. It is not yet a runnable PS Vita emulator and does not include an Android APK, full Vita kernel/HLE, PowerVR renderer, audio backend, or game installer.
 
 ## Stage 1 — ARMv7 CPU interpreter
 
@@ -41,9 +41,18 @@ Dual-patch long relocations, branch interworking/veneers, encrypted SELF, import
 
 See docs/ELF_SELF_LOADER_STAGE3.md and docs/ELF_SELF_LOADER_STAGE4.md.
 
+## Stage 5 — SCE module metadata and NID link planning
+
+- Parses `sce_module_info`, export tables (`0x20`), legacy imports (`0x34`) and compact imports (`0x24`).
+- Preserves original PT_LOAD segment ordinals so the top-two-bit/low-30-bit SCE offsets can be resolved after mapping.
+- Builds read-only NID link plans for function stubs and imported variable slots, including weak-import reporting.
+- Allows relocatable PRX libraries with `module_start == 0` to load without pretending they are executable processes.
+
+Stage 5 does not yet patch imports or implement firmware/HLE providers. See docs/SCE_MODULE_LINKER_STAGE5.md.
+
 ## Current limitations
 
-No full ARMv7/NEON implementation, CP15/MMU/TLB, Vita firmware process map, NID resolver, kernel/HLE, thread scheduler, SGX543 command processor, shader translation, Vulkan backend, audio/input service, firmware manager, VPK/PKG installer, Android UI/JNI or APK assembly is present yet. Only the documented subset of static SCE relocations is applied; dual-patch long relocations, branch interworking and veneers are not implemented. Passing native unit tests does not imply game compatibility.
+No full ARMv7/NEON implementation, CP15/MMU/TLB, Vita firmware process map, NID import patching, kernel/HLE services, thread scheduler, SGX543 command processor, shader translation, Vulkan backend, audio/input service, firmware manager, VPK/PKG installer, Android UI/JNI or APK assembly is present yet. Only the documented subset of static SCE relocations is applied; dual-patch long relocations, branch interworking and veneers remain unsupported. Passing native unit tests does not imply game compatibility.
 
 ## Build and run native tests
 
@@ -64,12 +73,14 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
     │   ├── ARM_CPU_STAGE1.md
     │   ├── VIRTUAL_MEMORY_STAGE2.md
     │   ├── ELF_SELF_LOADER_STAGE3.md
-    │   └── ELF_SELF_LOADER_STAGE4.md
+    │   ├── ELF_SELF_LOADER_STAGE4.md
+    │   └── SCE_MODULE_LINKER_STAGE5.md
     └── native/
         ├── CMakeLists.txt
         ├── include/vitabru/armv7/
         │   ├── cpu.hpp
         │   ├── elf_loader.hpp
+        │   ├── module_linker.hpp
         │   ├── memory.hpp
         │   ├── types.hpp
         │   └── virtual_memory.hpp
@@ -77,12 +88,14 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
         │   ├── arm.cpp
         │   ├── cpu.cpp
         │   ├── elf_loader.cpp
+        │   ├── module_linker.cpp
         │   ├── memory.cpp
         │   ├── thumb.cpp
         │   └── virtual_memory.cpp
         └── tests/
             ├── armv7_cpu_tests.cpp
             ├── elf_loader_tests.cpp
+            ├── module_linker_tests.cpp
             ├── memory_cpu_integration_tests.cpp
             └── virtual_memory_tests.cpp
 

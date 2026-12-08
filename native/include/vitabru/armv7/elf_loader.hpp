@@ -61,6 +61,8 @@ struct LoadedSegmentInfo {
     std::uint32_t memory_size{};
     std::uint32_t file_size{};
     std::uint32_t flags{};
+    // Stable ordinal among PT_LOAD program headers before address sorting.
+    std::uint8_t segment_index{};
 };
 
 struct LoadResult {
@@ -70,6 +72,7 @@ struct LoadResult {
     std::uint16_t elf_type{};
     std::uint32_t entry_point{};
     bool thumb_entry{false};
+    bool has_entry_point{false};
     std::size_t loaded_segments{};
     std::size_t mapped_bytes{};
 
@@ -95,7 +98,9 @@ public:
 
     [[nodiscard]] bool loaded() const noexcept { return loaded_; }
     [[nodiscard]] std::uint32_t entry_point() const noexcept { return entry_point_; }
+    [[nodiscard]] std::uint32_t module_info_address() const noexcept { return module_info_address_; }
     [[nodiscard]] bool thumb_entry() const noexcept { return thumb_entry_; }
+    [[nodiscard]] bool has_entry_point() const noexcept { return has_entry_point_; }
     [[nodiscard]] ExecutableFormat format() const noexcept { return format_; }
     [[nodiscard]] std::uint16_t elf_type() const noexcept { return elf_type_; }
     [[nodiscard]] const std::vector<LoadedSegmentInfo>& segments() const noexcept { return segments_; }
@@ -107,11 +112,13 @@ private:
     ExecutableLoaderConfig config_;
     std::vector<LoadedSegmentInfo> segments_{};
     std::uint32_t entry_point_{0U};
+    std::uint32_t module_info_address_{0U};
     std::uint32_t pool_base_{0U};
     std::size_t mapped_bytes_{0U};
     std::uint16_t elf_type_{0U};
     ExecutableFormat format_{ExecutableFormat::Elf32};
     bool thumb_entry_{false};
+    bool has_entry_point_{false};
     bool pool_created_{false};
     bool loaded_{false};
 };
