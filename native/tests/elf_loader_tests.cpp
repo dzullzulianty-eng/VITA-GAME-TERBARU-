@@ -1,5 +1,7 @@
 #include "vitabru/armv7/elf_loader.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -7,6 +9,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <zlib.h>
 
 using namespace vitabru::armv7;
 namespace {
@@ -139,6 +142,83 @@ std::vector<std::uint8_t> make_fself(std::uint64_t compression = 1U,
     return file;
 }
 
+
+std::vector<std::uint8_t> make_relocatable_elf(std::uint8_t relocation_code = 2U,
+                                               std::uint32_t relocation_offset = 0x1000U,
+                                               std::uint32_t module_start = 0x80U) {
+    constexpr std::uint32_t first_offset = 0x1000U;
+    constexpr std::uint32_t second_offset = 0x2000U;
+    constexpr std::uint32_t rela_offset = 0x3000U;
+    constexpr std::uint32_t module_info_offset = 0U;
+    std::vector<std::uint8_t> file(0x3014U, 0U);
+    write_elf_header(file, 0U, 0xFE04U, module_info_offset, 52U, 3U);
+
+    write_phdr(file, 52U, {first_offset, 0U, 0x100U, 0x1000U, 5U, 0x1000U});
+    write_phdr(file, 84U, {second_offset, 0x1000U, 8U, 0x2000U, 6U, 0x1000U});
+    put32(file, 116U, 0x60000000U); // PT_SCE_RELA
+    put32(file, 120U, rela_offset);
+    put32(file, 124U, 0U);
+    put32(file, 128U, 0U);
+    put32(file, 132U, 20U);
+    put32(file, 136U, 20U);
+    put32(file, 140U, 4U);
+
+    // sce_module_info.module_start is an encoded PT_LOAD index + segment offset.
+    put32(file, first_offset + 0x44U, module_start);
+    put32(file, first_offset + 0x80U, kMovR0_42); // fixed code location; module_start is an encoded segment offset
+
+    // Short record: R_ARM_ABS32; symseg 0, datseg 1, offset 0, addend 0x90.
+    const std::uint32_t short_first = 1U | (0U << 4U) |
+        (static_cast<std::uint32_t>(relocation_code) << 8U) | (1U << 16U) |
+        ((relocation_offset & 0xFFFU) << 20U);
+    put32(file, rela_offset, short_first);
+    const std::uint32_t short_second = ((relocation_offset >> 12U) & 0x000FFFFFU) |
+        (relocation_code == 10U ? 0x09100000U : 0x09000000U);
+    put32(file, rela_offset + 4U, short_second);
+
+    // Long record: R_ARM_REL32; symseg 0, datseg 1, offset 4, addend 0x90.
+    const std::uint32_t long_first = (0U << 4U) | (3U << 8U) | (1U << 16U);
+    put32(file, rela_offset + 8U, long_first);
+    put32(file, rela_offset + 12U, 0x90U);
+    put32(file, rela_offset + 16U, relocation_offset == 0x1000U ? 0x1004U : 4U);
+    return file;
+}
+
+std::vector<std::uint8_t> make_compressed_fself() {
+    auto file = make_fself(2U, 2U);
+    const std::array<std::uint8_t, 5U> raw{
+        static_cast<std::uint8_t>(kMovR0_42 & 0xFFU),
+        static_cast<std::uint8_t>((kMovR0_42 >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>((kMovR0_42 >> 16U) & 0xFFU),
+        static_cast<std::uint8_t>((kMovR0_42 >> 24U) & 0xFFU),
+        0U
+    };
+    put32(file, 0xF0U, 5U); // exercise a three-byte compressed-segment alignment tail
+    uLongf compressed_size = compressBound(static_cast<uLong>(raw.size()));
+    std::vector<std::uint8_t> compressed(static_cast<std::size_t>(compressed_size));
+    const int status = compress2(compressed.data(), &compressed_size, raw.data(),
+                                 static_cast<uLong>(raw.size()), Z_BEST_COMPRESSION);
+    REQUIRE(status == Z_OK);
+    compressed.resize(static_cast<std::size_t>(compressed_size));
+
+    const std::size_t stored_size = (compressed.size() + 3U) & ~std::size_t{3U};
+    constexpr std::size_t first_offset = 0x1000U;
+    const std::size_t second_offset = first_offset + stored_size;
+    file.resize(second_offset + 4U, 0U);
+    std::copy(compressed.begin(), compressed.end(), file.begin() + first_offset);
+    put64(file, 0x120U, first_offset);
+    put64(file, 0x128U, stored_size);
+    put64(file, 0x130U, 2U); // zlib/DEFLATE-compressed FSELF segment
+    put64(file, 0x138U, 2U); // unencrypted payload
+    put64(file, 0x140U, second_offset);
+    put64(file, 0x148U, 4U);
+    put64(file, 0x150U, 1U);
+    put64(file, 0x158U, 2U);
+    put32(file, second_offset, 0x12345678U);
+    put64(file, 0x20U, file.size());
+    return file;
+}
+
 ExecutableLoaderConfig config(std::size_t pool_size = kPoolSize) {
     ExecutableLoaderConfig value;
     value.physical_pool_base = kPhysicalPool;
@@ -172,6 +252,17 @@ void test_raw_elf_maps_segments_bss_and_runs_cpu() {
     REQUIRE(cpu.pc() == kCodeVaddr);
     REQUIRE(cpu.step().status == StepStatus::Executed);
     REQUIRE(cpu.register_value(0U) == 42U);
+}
+
+void test_raw_elf_accepts_non_word_aligned_file_segment_size() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    VitaExecutableLoader loader(physical, vm, config());
+    const auto raw = make_elf(2U, kCodeVaddr,
+        {0x1000U, kCodeVaddr, 4U, 0x1000U, 5U, 0x1000U},
+        {0x2000U, kDataVaddr, 3U, 0x1000U, 6U, 0x1000U});
+    const LoadResult result = loader.load(raw);
+    REQUIRE(static_cast<bool>(result));
+    REQUIRE(vm.fetch32(kCodeVaddr, MemoryPrivilege::User) == kMovR0_42);
 }
 
 void test_fself_uses_segment_info_payload_offsets() {
@@ -217,32 +308,167 @@ void test_unload_releases_virtual_and_physical_image() {
     REQUIRE(!virtual_memory.is_mapped(kCodeVaddr, MemoryAccess::Read, MemoryPrivilege::User));
 }
 
-void test_encrypted_and_compressed_self_are_not_misread_as_elf() {
-    {
-        PhysicalMemory physical; VirtualMemory vm(physical);
-        VitaExecutableLoader loader(physical, vm, config());
-        const auto self = make_fself(1U, 1U);
-        const LoadResult result = loader.load(self);
-        REQUIRE(result.error == LoadError::EncryptedSelfUnsupported);
-        REQUIRE(physical.region_count() == 0U);
-    }
-    {
-        PhysicalMemory physical; VirtualMemory vm(physical);
-        VitaExecutableLoader loader(physical, vm, config());
-        const auto self = make_fself(2U, 2U);
-        const LoadResult result = loader.load(self);
-        REQUIRE(result.error == LoadError::CompressedSelfUnsupported);
-        REQUIRE(physical.region_count() == 0U);
-    }
-}
-
-void test_relocatable_vita_elf_is_explicitly_rejected() {
+void test_encrypted_self_is_rejected_without_allocating_memory() {
     PhysicalMemory physical; VirtualMemory vm(physical);
     VitaExecutableLoader loader(physical, vm, config());
-    const auto velf = make_elf(0xFE04U);
+    const auto self = make_fself(1U, 1U);
+    const LoadResult result = loader.load(self);
+    REQUIRE(result.error == LoadError::EncryptedSelfUnsupported);
+    REQUIRE(physical.region_count() == 0U);
+}
+
+void test_compressed_fself_decompresses_to_expected_segment_bytes() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    VitaExecutableLoader loader(physical, vm, config());
+    const auto self = make_compressed_fself();
+    const LoadResult result = loader.load(self);
+    REQUIRE(static_cast<bool>(result));
+    REQUIRE(vm.fetch32(kCodeVaddr, MemoryPrivilege::User) == kMovR0_42);
+    REQUIRE(vm.read32(kDataVaddr, MemoryPrivilege::User) == 0x12345678U);
+}
+
+void test_compressed_fself_rejects_wrong_decompressed_size() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    VitaExecutableLoader loader(physical, vm, config());
+    auto self = make_compressed_fself();
+    put32(self, 0xF0U, 4U); // declared output is one byte shorter than the zlib stream
+    const LoadResult result = loader.load(self);
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(result.error == LoadError::InvalidSelfHeader);
+    REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
+}
+
+void test_corrupt_compressed_fself_rolls_back_all_resources() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    VitaExecutableLoader loader(physical, vm, config());
+    auto self = make_compressed_fself();
+    const std::size_t compressed_length = static_cast<std::size_t>(
+        self[0x128U] | (static_cast<std::uint64_t>(self[0x129U]) << 8U));
+    self[0x1000U + compressed_length - 4U] ^= 0xFFU; // corrupt the zlib Adler-32 trailer
+    const LoadResult result = loader.load(self);
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(result.error == LoadError::InvalidSelfHeader);
+    REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
+}
+
+void test_truncated_compressed_fself_stream_rolls_back() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    VitaExecutableLoader loader(physical, vm, config());
+    auto self = make_compressed_fself();
+    put64(self, 0x128U, 12U); // truncate the 13-byte DEFLATE stream while keeping 4-byte storage alignment
+    const LoadResult result = loader.load(self);
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(result.error == LoadError::InvalidSelfHeader);
+    REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
+}
+
+void test_compressed_fself_rejects_nonzero_alignment_padding() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    VitaExecutableLoader loader(physical, vm, config());
+    auto self = make_compressed_fself();
+    const std::uint64_t payload_length = [&] { return static_cast<std::size_t>(
+        self[0x128U] | (static_cast<std::uint64_t>(self[0x129U]) << 8U)); }();
+    const std::size_t padding_offset = 0x1000U + static_cast<std::size_t>(payload_length) - 1U;
+    // At least one alignment byte is needed by this fixture; force a malformed non-zero byte.
+    self[padding_offset] = 0x7FU;
+    const LoadResult result = loader.load(self);
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
+}
+
+void test_relocatable_vita_elf_applies_short_and_long_records() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config();
+    cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    const auto velf = make_relocatable_elf();
+    const LoadResult result = loader.load(velf);
+    REQUIRE(static_cast<bool>(result));
+    REQUIRE(result.elf_type == 0xFE04U);
+    REQUIRE(result.entry_point == 0x81000080U);
+    REQUIRE(vm.read32(0x81002000U, MemoryPrivilege::User) == 0x81000090U);
+    REQUIRE(vm.read32(0x81002004U, MemoryPrivilege::User) ==
+            static_cast<std::uint32_t>(-0x1F74));
+    REQUIRE(vm.fetch32(result.entry_point, MemoryPrivilege::User) == kMovR0_42);
+}
+
+void test_module_start_must_match_module_info_segment() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config(); cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    auto velf = make_relocatable_elf(2U, 0x1000U, 0x40000080U);
+    const LoadResult result = loader.load(velf);
+    REQUIRE(result.error == LoadError::EntryPointNotExecutable);
+    REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
+}
+
+void test_relocation_target_bounds_fail_transactionally() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config(); cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    auto velf = make_relocatable_elf();
+    put32(velf, 0x3000U + 16U, 0x2000U); // long-record destination offset leaves no room for a word
     const LoadResult result = loader.load(velf);
     REQUIRE(result.error == LoadError::RelocationsUnsupported);
     REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
+}
+
+void test_relocatable_vita_elf_patches_arm_branch() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config(); cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    auto velf = make_relocatable_elf(28U, 0U);
+    put32(velf, 0x2000U, 0xEB000000U); // valid ARM BL instruction to be patched
+    const LoadResult result = loader.load(velf);
+    REQUIRE(static_cast<bool>(result));
+    const std::uint32_t patched = vm.read32(0x81001000U, MemoryPrivilege::User);
+    REQUIRE((patched & 0xFF000000U) == 0xEB000000U);
+    REQUIRE((patched & 0x00FFFFFFU) != 0U);
+}
+
+void test_relocatable_vita_elf_patches_thumb_bl() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config(); cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    auto velf = make_relocatable_elf(10U, 0U);
+    put16(velf, 0x2000U, 0xF000U);
+    put16(velf, 0x2002U, 0xF800U); // valid Thumb-2 BL instruction
+    const LoadResult result = loader.load(velf);
+    REQUIRE(static_cast<bool>(result));
+    const std::uint16_t first = vm.read16(0x81001000U, MemoryPrivilege::User);
+    const std::uint16_t second = vm.read16(0x81001002U, MemoryPrivilege::User);
+    REQUIRE((first & 0xF800U) == 0xF000U);
+    REQUIRE((second & 0xD000U) == 0xD000U);
+    REQUIRE(first != 0xF000U || second != 0xF800U);
+}
+
+void test_relocation_rejects_bad_arm_opcode_and_rolls_back() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config(); cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    auto velf = make_relocatable_elf(28U, 0U); // R_ARM_CALL, but target contains no branch opcode
+    const LoadResult result = loader.load(velf);
+    REQUIRE(result.error == LoadError::RelocationsUnsupported);
+    REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
+}
+
+void test_relocation_rejects_bad_thumb_opcode() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config(); cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    // The helper's short record is a Thumb-2 BL relocation, but the patch bytes remain ARM MOV.
+    auto velf = make_relocatable_elf(10U, 0U);
+    const LoadResult result = loader.load(velf);
+    REQUIRE(result.error == LoadError::RelocationsUnsupported);
+    REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
 }
 
 void test_truncated_and_non_arm_elf_rejected() {
@@ -310,13 +536,13 @@ void test_mapping_failure_rolls_back_only_loader_resources() {
     physical.add_region(0x40000000U, 0x1000U, PhysicalMemoryKind::MainRam,
                         PhysicalMemory::ReadWriteExecute, "existing mapping");
     VirtualMemory virtual_memory(physical);
-    virtual_memory.map(kCodeVaddr, 0x40000000U, 0x1000U, PagePermissions::user_rx());
+    virtual_memory.map(kDataVaddr, 0x40000000U, 0x1000U, PagePermissions::user_rx());
     VitaExecutableLoader loader(physical, virtual_memory, config());
     const LoadResult result = loader.load(make_elf());
     REQUIRE(result.error == LoadError::VirtualMappingConflict);
     REQUIRE(physical.region_count() == 1U); // original region remains; image pool was rolled back
-    REQUIRE(virtual_memory.is_mapped(kCodeVaddr, MemoryAccess::Execute, MemoryPrivilege::User));
-    REQUIRE(!virtual_memory.is_mapped(kDataVaddr, MemoryAccess::Read, MemoryPrivilege::User));
+    REQUIRE(!virtual_memory.is_mapped(kCodeVaddr, MemoryAccess::Execute, MemoryPrivilege::User));
+    REQUIRE(virtual_memory.is_mapped(kDataVaddr, MemoryAccess::Read, MemoryPrivilege::User));
 }
 
 void test_physical_pool_overlap_is_reported() {
@@ -364,11 +590,23 @@ void test_loader_requires_explicit_physical_pool_configuration() {
 int main() {
     const std::vector<std::pair<const char*, void(*)()>> tests{
         {"raw ELF32 mapping, BSS and CPU handoff", test_raw_elf_maps_segments_bss_and_runs_cpu},
+        {"raw ELF non-word payload size", test_raw_elf_accepts_non_word_aligned_file_segment_size},
         {"Vita FSELF segment-info offsets", test_fself_uses_segment_info_payload_offsets},
         {"Thumb entry CPU state", test_thumb_entry_initializes_cpu_state},
         {"unload releases image mappings", test_unload_releases_virtual_and_physical_image},
-        {"encrypted/compressed SELF rejection", test_encrypted_and_compressed_self_are_not_misread_as_elf},
-        {"relocatable ELF rejection", test_relocatable_vita_elf_is_explicitly_rejected},
+        {"encrypted SELF rejection", test_encrypted_self_is_rejected_without_allocating_memory},
+        {"compressed FSELF decompression", test_compressed_fself_decompresses_to_expected_segment_bytes},
+        {"compressed FSELF output size validation", test_compressed_fself_rejects_wrong_decompressed_size},
+        {"corrupt compressed FSELF rollback", test_corrupt_compressed_fself_rolls_back_all_resources},
+        {"truncated compressed FSELF rollback", test_truncated_compressed_fself_stream_rolls_back},
+        {"compressed FSELF padding validation", test_compressed_fself_rejects_nonzero_alignment_padding},
+        {"short and long SCE relocations", test_relocatable_vita_elf_applies_short_and_long_records},
+        {"module_start segment consistency", test_module_start_must_match_module_info_segment},
+        {"relocation target bounds rollback", test_relocation_target_bounds_fail_transactionally},
+        {"ARM branch relocation", test_relocatable_vita_elf_patches_arm_branch},
+        {"Thumb BL relocation", test_relocatable_vita_elf_patches_thumb_bl},
+        {"ARM relocation opcode validation", test_relocation_rejects_bad_arm_opcode_and_rolls_back},
+        {"Thumb relocation opcode validation", test_relocation_rejects_bad_thumb_opcode},
         {"truncated/non-ARM ELF rejection", test_truncated_and_non_arm_elf_rejected},
         {"program-header/segment bounds", test_bad_program_header_and_segment_ranges_rejected},
         {"entrypoint/overlapping page rejection", test_non_executable_entry_and_overlapping_pages_rejected},

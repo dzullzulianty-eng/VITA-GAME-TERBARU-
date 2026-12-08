@@ -9,6 +9,9 @@ add_library(vitabru_armv7 STATIC
 
 add_library(VitaBru::Armv7 ALIAS vitabru_armv7)
 
+find_package(ZLIB REQUIRED)
+target_link_libraries(vitabru_armv7 PUBLIC ZLIB::ZLIB)
+
 target_include_directories(vitabru_armv7
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
