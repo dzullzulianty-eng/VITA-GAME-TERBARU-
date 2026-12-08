@@ -195,7 +195,6 @@ bool GameBootPipeline::cleanup_resources(bool discard_process,std::string& error
             error_message+="thread cleanup: "+destroyed.message+"; ";
         } else {
             thread_id_=0U;
-    reported_main_thread_id_=0U;
         }
     }
     if(stack_memory_&&stack_handle_!=0U) {
@@ -487,6 +486,7 @@ GameBootResult GameBootPipeline::reset() {
     application_=VitaApplicationMetadata{};
     main_module_=SceModuleImage{};
     has_module_metadata_=false;
+    reported_main_thread_id_=0U;
     exit_code_=0U;
     guest_instructions_=0U;
     return result(BootError::None,"Pipeline reset to Idle",true);
