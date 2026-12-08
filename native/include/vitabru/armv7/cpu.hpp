@@ -41,6 +41,7 @@ private:
     [[nodiscard]] static bool condition_passed(std::uint8_t condition, std::uint32_t flags) noexcept;
     [[nodiscard]] static ArithmeticResult add_with_carry(std::uint32_t lhs, std::uint32_t rhs, bool carry_in) noexcept;
     [[nodiscard]] static ShiftResult shift(std::uint32_t value, ShiftType type, unsigned amount, bool immediate, bool carry_in) noexcept;
+    [[nodiscard]] MemoryPrivilege memory_privilege() const noexcept;
     [[nodiscard]] std::uint32_t read_operand_register(unsigned index) const noexcept;
     [[nodiscard]] std::uint32_t read_store_register(unsigned index, std::uint32_t current_address) const noexcept;
     void write_register_internal(unsigned index, std::uint32_t value);
