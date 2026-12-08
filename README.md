@@ -1,6 +1,6 @@
 # VITA BRU
 
-Android-first PlayStation Vita emulator project using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, physical/virtual memory primitives, and an initial ELF/SELF executable loader foundation. It is not yet a runnable PS Vita emulator and does not include an Android APK, full Vita kernel/HLE, PowerVR renderer, audio backend, or game installer.
+Android-first PlayStation Vita emulator foundation using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, software physical/virtual memory, a bounded ELF/SELF loader, SCE module metadata parsing, import linking, an explicit HLE dispatch registry, and an early kernel runtime. It is not yet a complete or runnable PS Vita emulator: there is no GXM renderer, full firmware/HLE implementation, isolated process MMU, Android application, or APK.
 
 ## Stage 1 — ARMv7 CPU interpreter
 
@@ -50,9 +50,37 @@ See docs/ELF_SELF_LOADER_STAGE3.md and docs/ELF_SELF_LOADER_STAGE4.md.
 
 Stage 5 does not yet patch imports or implement firmware/HLE providers. See docs/SCE_MODULE_LINKER_STAGE5.md.
 
+## Stage 6B — Variable imports and explicit HLE dispatch
+
+- Parses SCE variable reference blocks and bounded format-1 / format-2 records.
+- Applies the implemented ABS8, ABS32, REL32, TARGET1, TARGET2 and PREL31 data relocations transactionally.
+- Adds an explicit, empty-by-default HLE registry and SVC dispatch path with CPU exception return.
+- Rejects unsupported relocation codes and unresolved required imports instead of inventing NID addresses.
+
+See docs/VARIABLE_IMPORT_AND_HLE_STAGE6B.md.
+
+## Stage 6C — Kernel runtime foundation
+
+- Adds caller-configured physical/virtual memory block allocation with rollback.
+- Tracks process lifecycle records and per-thread ARM CPU contexts.
+- Adds cooperative instruction scheduling and non-blocking mutex, semaphore and event-flag state machines.
+- Adds a module manager that loads, parses, resolves, links, tracks module dependencies and guards provider unload.
+- Delegates module_start/module_stop execution to an explicit guest-entry callback.
+
+See docs/KERNEL_RUNTIME_STAGE6C.md.
+
 ## Current limitations
 
-No full ARMv7/NEON implementation, CP15/MMU/TLB, Vita firmware process map, NID import patching, kernel/HLE services, thread scheduler, SGX543 command processor, shader translation, Vulkan backend, audio/input service, firmware manager, VPK/PKG installer, Android UI/JNI or APK assembly is present yet. Only the documented subset of static SCE relocations is applied; dual-patch long relocations, branch interworking and veneers remain unsupported. Passing native unit tests does not imply game compatibility.
+This is still not a complete PS Vita emulator and cannot yet promise commercial game compatibility or prevent all blank screens/crashes.
+
+- CPU: ARMv7/Thumb remains a subset; VFP/NEON, CP15, real MMU/TLB behavior, cycle accuracy and many exception semantics are missing.
+- Kernel/runtime: process records share one VirtualMemory; process address-space isolation, preemption, blocking wait queues, timeouts, priority inheritance, TLS, full syscall/HLE coverage and verified firmware NID databases remain missing.
+- Modules/filesystem: module entry execution is delegated to a callback; firmware discovery, application boot context, file-system services, VPK/PKG installation and package metadata are incomplete.
+- Graphics: no Vita GXM command processor, shader translator, render-target/framebuffer path, texture decoding or Android Vulkan/OpenGL ES backend exists. Stage 6B/6C therefore do not fix GPU black screens.
+- Platform: no Android UI/JNI integration, audio/input backend or APK packaging is present.
+- Loader: only documented ELF/SELF profiles and selected relocation codes are supported; encrypted retail SELF, unsupported relocation variants, branch veneers/interworking and TLS remain unsupported.
+
+Passing native tests verifies only the synthetic code paths covered by those tests. It does not establish that a real commercial title boots or renders.
 
 ## Build and run native tests
 
@@ -81,6 +109,9 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
         │   ├── cpu.hpp
         │   ├── elf_loader.hpp
         │   ├── module_linker.hpp
+        │   ├── import_patcher.hpp
+        │   ├── hle_registry.hpp
+        │   └── kernel_runtime.hpp
         │   ├── memory.hpp
         │   ├── types.hpp
         │   └── virtual_memory.hpp
@@ -89,6 +120,9 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
         │   ├── cpu.cpp
         │   ├── elf_loader.cpp
         │   ├── module_linker.cpp
+        │   ├── import_patcher.cpp
+        │   ├── hle_registry.cpp
+        │   └── kernel_runtime.cpp
         │   ├── memory.cpp
         │   ├── thumb.cpp
         │   └── virtual_memory.cpp
@@ -96,6 +130,8 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
             ├── armv7_cpu_tests.cpp
             ├── elf_loader_tests.cpp
             ├── module_linker_tests.cpp
+            ├── import_patcher_tests.cpp
+            └── kernel_runtime_tests.cpp
             ├── memory_cpu_integration_tests.cpp
             └── virtual_memory_tests.cpp
 
