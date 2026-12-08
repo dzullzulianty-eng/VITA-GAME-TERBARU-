@@ -80,6 +80,13 @@ void test_homebrew_elf_boot_runs_guest_hle_and_exit(){
  CHECK(observed_tid==result.main_thread_id);CHECK(observed_pid==result.process_id);
  const auto process=boot.process_info(result.process_id);CHECK(process);
  CHECK(process->state==KernelProcessState::Exited);CHECK(process->exit_code==42);
+ const auto& diagnostics=boot.diagnostics();
+ CHECK(std::any_of(diagnostics.begin(),diagnostics.end(),[](const BootDiagnostic& item){
+  return item.message.find("PT_LOAD guest=")!=std::string::npos&&item.guest_address==0x81000000U;
+ }));
+ CHECK(std::any_of(diagnostics.begin(),diagnostics.end(),[](const BootDiagnostic& item){
+  return item.message.find("Created main thread id=")!=std::string::npos&&item.guest_address==0x83000000U;
+ }));
  CHECK(process->title_id=="VBRU00042");CHECK(!process->address_space_isolated);
  CHECK(physical.region_count()==0U);CHECK(vm.mapping_count()==0U);
 }

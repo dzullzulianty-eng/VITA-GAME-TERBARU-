@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <new>
 #include <system_error>
+#include <sstream>
 #include <utility>
 
 namespace vitabru::armv7 {
@@ -28,6 +30,13 @@ constexpr std::uint32_t kGuestReturnSentinel = 0xFFFFF000U;
 
 [[nodiscard]] std::string load_error_message(const LoadResult& load) {
     return std::string(load_error_name(load.error))+": "+load.message;
+}
+
+[[nodiscard]] std::string hex_address(std::uint32_t value) {
+    std::ostringstream stream;
+    stream << "0x" << std::uppercase << std::hex << std::setw(8)
+           << std::setfill('0') << value;
+    return stream.str();
 }
 
 [[nodiscard]] std::string unresolved_message(const UnresolvedSymbolImport& symbol) {
@@ -326,8 +335,20 @@ GameBootResult GameBootPipeline::boot(const std::filesystem::path& root,const Ga
     }
     record(BootError::None,
         std::string("Loaded ")+(loaded.format==ExecutableFormat::Elf32?"ELF32":"Vita SELF")+
-        "; entry=0x"+std::to_string(loaded.entry_point)+
-        "; segments="+std::to_string(loaded.loaded_segments));
+        "; entry="+hex_address(loaded.entry_point)+
+        "; segments="+std::to_string(loaded.loaded_segments),
+        {},{},0U,0U,loaded.entry_point);
+    for (const auto& segment : loader_->segments()) {
+        record(BootError::None,
+            "PT_LOAD guest="+hex_address(segment.segment_virtual_address)+
+            " virtual_base="+hex_address(segment.virtual_base)+
+            " physical_base="+hex_address(segment.physical_base)+
+            " mapped_size="+std::to_string(segment.mapped_size)+
+            " file_size="+std::to_string(segment.file_size)+
+            " memory_size="+std::to_string(segment.memory_size)+
+            " flags="+hex_address(segment.flags),
+            {},{},0U,0U,segment.segment_virtual_address);
+    }
 
     if(!transition(BootStage::CreatingProcess))
         return fail(BootError::InvalidState,"Could not enter process creation");
@@ -357,6 +378,13 @@ GameBootResult GameBootPipeline::boot(const std::filesystem::path& root,const Ga
     record(BootError::None,config.preloaded_module_providers.empty()
         ?"No automatic firmware bootstrap is available; only pre-registered HLE services can satisfy imports"
         :"Using caller-supplied, already-loaded module providers; their lifecycle remains caller-owned");
+    for (const auto& provider : config.preloaded_module_providers) {
+        record(BootError::None,
+            "Preloaded provider module NID="+hex_address(provider.info.module_nid)+
+            " exports="+std::to_string(provider.exports.size())+
+            " imports="+std::to_string(provider.imports.size()),
+            provider.info.name);
+    }
 
     if(!transition(BootStage::ResolvingDependencies))
         return fail(BootError::InvalidState,"Could not enter dependency resolution");
@@ -408,6 +436,12 @@ GameBootResult GameBootPipeline::boot(const std::filesystem::path& root,const Ga
     if(!created)return fail(BootError::MainThreadCreationFailure,created.message,application_.title);
     thread_id_=created.thread_id;
     reported_main_thread_id_=thread_id_;
+    record(BootError::None,
+        "Created main thread id="+std::to_string(thread_id_)+
+        " entry="+hex_address(loaded.entry_point)+
+        " stack="+hex_address(stack.block.virtual_base)+
+        " stack_size="+std::to_string(stack.block.size),
+        application_.title,{},0U,0U,stack.block.virtual_base);
     const auto assigned=processes_.set_main_thread(process_id_,thread_id_);
     if(!assigned)return fail(BootError::MainThreadCreationFailure,assigned.message);
 
