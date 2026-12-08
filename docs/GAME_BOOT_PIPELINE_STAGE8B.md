@@ -25,6 +25,13 @@ SCE module_start, when present in parsed module metadata, is invoked through a t
 - The raw ELF integration test uses synthetic ARM instructions and a synthetic HLE registration; it is not a retail firmware or commercial game test.
 - No GXM renderer, visual output, audio or Android frontend work is included.
 
+## Additional execution boundaries
+
+- The guest runner is deliberately bounded by an instruction budget and a return sentinel. It proves finite guest startup/exit for test homebrew; it is not yet a perpetual frame/game scheduler for commercial titles.
+- The process record keeps a historical main-thread ID after the actual thread context has been destroyed during successful cleanup.
+- The returned boot result reports the guest main-thread identity separately from the cleaned-up thread handle.
+- The integration fixture uses ARM A32 instructions and a synthetic registered HLE service. It does not validate real retail firmware import tables.
+
 ## Diagnostics and rollback
 
 Every boot stage is recorded. Failures include stage/error/message and optional module, library/NID and guest address. The loader now exposes checked cleanup; a failed unmap or physical-pool release remains owned and is reported rather than being marked clean. Boot rollback releases thread, stack and image resources and records completion state.
