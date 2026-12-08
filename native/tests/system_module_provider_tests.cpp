@@ -57,7 +57,21 @@ void test_catalog_binds_only_to_actual_loaded_export() {
     REQUIRE(static_cast<bool>(installed));
     REQUIRE(installed.registered_functions == 1U);
     REQUIRE(registry.function_count() == 1U);
-    REQUIRE(registry.find_function_token(0xCAE9ACE6U, "SceLibKernel", 1U, 0x0FB972F9U).has_value());
+    const auto token = registry.find_function_token(
+        0xCAE9ACE6U, "SceLibKernel", 1U, 0x0FB972F9U);
+    REQUIRE(token.has_value());
+
+    // Exercise the catalog-provided handler through an actual guest ARM SVC.
+    fixture.write32(kSvc, 0xEF000000U | *token);
+    Armv7Cpu cpu(fixture.memory);
+    cpu.reset(kSvc, false);
+    cpu.set_cpsr_value((cpu.cpsr_value() & ~cpsr::ModeMask) | mode_bits(CpuMode::User));
+    cpu.set_register(13U, kStack);
+    const auto cpu_step = cpu.step();
+    REQUIRE(cpu_step.status == StepStatus::ExceptionTaken);
+    const auto dispatched = registry.dispatch(cpu, fixture.memory, cpu_step, 0x1234U, 0x55U);
+    REQUIRE(static_cast<bool>(dispatched));
+    REQUIRE(cpu.register_value(0U) == 0x1234U);
 }
 
 void test_unknown_firmware_and_wrong_module_are_rejected() {

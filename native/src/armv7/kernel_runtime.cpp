@@ -297,4 +297,7 @@ KernelRuntimeResult SceModuleManager::unload(std::uint32_t id){
 std::optional<KernelModuleInfo> SceModuleManager::find(std::uint32_t id)const{
  auto i=modules_.find(id);return i==modules_.end()?std::nullopt:std::optional<KernelModuleInfo>{i->second.info};
 }
+const SceModuleImage* SceModuleManager::loaded_image(std::uint32_t id)const noexcept{
+ auto i=modules_.find(id);return i==modules_.end()?nullptr:&i->second.image;
+}
 } // namespace vitabru::armv7

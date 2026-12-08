@@ -168,7 +168,7 @@ Unknown firmware profiles, mismatched modules, missing exports, duplicate export
 
 The native provider tests use synthetic module metadata and mapped guest memory. They test export matching, firmware/module rejection, missing-symbol rejection, User-SP argument access, thread context propagation, and 64-bit return registers. They do **not** prove that a physical Vita firmware image has been loaded or that a retail game boots.
 
-The bridge is still a core-word adapter, not complete AAPCS32/VFP marshalling: floating-point/VFP arguments, aggregates, variadic calls, full 64-bit argument alignment, callbacks, and exception/unwind semantics remain unsupported. The catalogue is not a complete Vita NID database or a complete SceLibKernel HLE implementation.
+The loaded module image can be queried through `SceModuleManager::loaded_image(module_id)` while the module remains loaded, then passed to `SceSystemModuleProvider::install_verified_handlers`. Registered verified handlers take precedence over a resolved guest function target when the import patcher prepares that function stub, so the HLE route is actually used for matching imports.\n\nThe bridge is still a core-word adapter, not complete AAPCS32/VFP marshalling: floating-point/VFP arguments, aggregates, variadic calls, full 64-bit argument alignment, callbacks, and exception/unwind semantics remain unsupported. The catalogue is not a complete Vita NID database or a complete SceLibKernel HLE implementation.
 
 References:
 - https://github.com/vitasdk/vita-headers/blob/master/db/360/SceLibKernel.yml
