@@ -93,7 +93,9 @@ ImportPatchResult SceImportPatcher::apply(VirtualMemory& memory,const ModuleReso
   for(const auto& b:funcs){
    if((b.site&3U)||b.site>std::numeric_limits<std::uint32_t>::max()-11U)
     return fail(ImportPatchError::InvalidStubAddress,"Function stub is unaligned or wraps guest address space");
-   auto w=snapshot(b.site,12U,MemoryAccess::Execute);
+   PreparedWrite w;
+   try{w=snapshot(b.site,12U,MemoryAccess::Execute);}
+   catch(const std::exception& e){return fail(ImportPatchError::MemoryAccessFailure,std::string("Function stub is not user-executable or readable: ")+e.what());}
    if(b.token){
     if(b.token>0x00FFFFFFU)return fail(ImportPatchError::InvalidPlan,"HLE token does not fit ARM SVC immediate");
     append32(w.after,0xEF000000U|b.token);append32(w.after,0xE1A0F00EU);append32(w.after,b.nid);
@@ -127,7 +129,9 @@ ImportPatchResult SceImportPatcher::apply(VirtualMemory& memory,const ModuleReso
     if(n==0U)continue;
     if((n==4U&&(ref.patch_address&3U))||ref.patch_address>std::numeric_limits<std::uint32_t>::max()-(n-1U))
      return fail(ImportPatchError::InvalidVariableAddress,"Variable relocation target unaligned or overflow");
-    auto w=snapshot(ref.patch_address,n,MemoryAccess::Read);
+    PreparedWrite w;
+    try{w=snapshot(ref.patch_address,n,MemoryAccess::Read);}
+    catch(const std::exception& e){return fail(ImportPatchError::InvalidVariableAddress,std::string("Variable relocation site is not user-readable: ")+e.what());}
     std::uint32_t value=b.target+ref.addend;
     if(ref.code==3U||ref.code==41U)value-=ref.patch_address;
     else if(ref.code==42U){const auto old=read32(w.before);value=(old&0x80000000U)|((value-ref.patch_address)&0x7FFFFFFFU);}
