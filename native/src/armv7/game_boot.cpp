@@ -3,8 +3,10 @@
 #include "vitabru/armv7/module_linker.hpp"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <limits>
+#include <new>
 #include <system_error>
 #include <utility>
 

@@ -65,7 +65,7 @@ struct GameBootResult {
  std::uint32_t exit_code{};
  std::size_t guest_instructions{};
  bool rollback_complete{true};
- [[nodiscard]] explicit operator bool() const noexcept { return error==BootError::None && stage==BootStage::Exited; }
+ [[nodiscard]] explicit operator bool() const noexcept { return error==BootError::None; }
 };
 
 class GameBootPipeline final {

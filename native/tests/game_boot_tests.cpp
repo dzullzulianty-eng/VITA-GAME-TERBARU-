@@ -106,6 +106,23 @@ void test_guest_exception_faults_and_rolls_back(){
  CHECK(result.stage==BootStage::Faulted);CHECK(result.rollback_complete);
  CHECK(physical.region_count()==0U);CHECK(vm.mapping_count()==0U);
 }
+
+void test_guest_module_entry_trampoline_runs_cpu_instructions(){
+ PhysicalMemory physical;VirtualMemory vm(physical);SceHleRegistry hle;
+ physical.add_region(0x30000000U,0x3000U,PhysicalMemoryKind::MainRam,
+                     PhysicalMemory::ReadWriteExecute,"module entry fixture");
+ vm.map(0x81000000U,0x30000000U,0x3000U,PagePermissions{true,true,true,true});
+ vm.write32(0x81000100U,0xE3A00000U,MemoryPrivilege::Kernel); // MOV R0,#0
+ vm.write32(0x81000104U,0xE12FFF1EU,MemoryPrivilege::Kernel); // BX LR
+ KernelThreadManager threads(vm,hle);
+ const auto thread=threads.create(7U,"module-init-caller",0x81000100U,0x81002000U,0x1000U);
+ CHECK(thread);
+ const auto invoked=threads.invoke_guest_entry(thread.thread_id,0x81000100U,false,0U,0U,8U);
+ CHECK(invoked);CHECK(invoked.returned);CHECK(invoked.return_value==0U);
+ CHECK(invoked.instructions_executed==2U);
+ CHECK(threads.find(thread.thread_id)->state==KernelThreadState::Ready);
+}
+
 void test_illegal_new_boot_without_reset_is_rejected(){
  PhysicalMemory physical;VirtualMemory vm(physical);SceHleRegistry hle;
  GameBootPipeline boot(physical,vm,hle);
@@ -121,7 +138,8 @@ int main(){
   {"homebrew ELF guest boot/HLE/exit",test_homebrew_elf_boot_runs_guest_hle_and_exit},
   {"boot rollback and retry",test_stack_conflict_rolls_back_and_pipeline_can_retry},
   {"guest exception rollback",test_guest_exception_faults_and_rolls_back},
-  {"illegal repeated boot transition",test_illegal_new_boot_without_reset_is_rejected}
+  {"illegal repeated boot transition",test_illegal_new_boot_without_reset_is_rejected},
+  {"guest module entry trampoline",test_guest_module_entry_trampoline_runs_cpu_instructions}
  };
  unsigned passed=0;
  for(const auto&[name,test]:tests){try{test();++passed;std::cout<<"[PASS] "<<name<<'\n';}
