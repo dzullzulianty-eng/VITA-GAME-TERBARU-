@@ -61,6 +61,9 @@ void Armv7Cpu::clear_pending_interrupts() noexcept {
     irq_pending_.store(false, std::memory_order_release);
     fiq_pending_.store(false, std::memory_order_release);
 }
+MemoryPrivilege Armv7Cpu::memory_privilege() const noexcept {
+    return mode() == CpuMode::User ? MemoryPrivilege::User : MemoryPrivilege::Kernel;
+}
 bool Armv7Cpu::condition_passed(std::uint8_t condition, std::uint32_t flags) noexcept {
     const bool n = (flags & cpsr::N) != 0U, z = (flags & cpsr::Z) != 0U;
     const bool c = (flags & cpsr::C) != 0U, v = (flags & cpsr::V) != 0U;
@@ -302,7 +305,7 @@ StepResult Armv7Cpu::step() {
                 raise_undefined(current_address); result.status = StepStatus::ExceptionTaken;
                 result.exception = CpuException::UndefinedInstruction; return result;
             }
-            const std::uint16_t first = memory_.fetch16(current_address);
+            const std::uint16_t first = memory_.fetch16(current_address, memory_privilege());
             pc_ = current_address + 2U; result.opcode = first; result.instruction_size = 2U;
             const bool is_bl_prefix = (first & 0xF800U) == 0xF000U;
             bool execute_current = true;
@@ -310,14 +313,14 @@ StepResult Armv7Cpu::step() {
                 execute_current = false; status = StepStatus::ConditionFailed;
             }
             if (is_bl_prefix) {
-                const std::uint16_t second = memory_.fetch16(pc_); pc_ += 2U;
+                const std::uint16_t second = memory_.fetch16(pc_, memory_privilege()); pc_ += 2U;
                 result.opcode = (static_cast<std::uint32_t>(first) << 16U) | second;
                 result.instruction_size = 4U;
                 if (execute_current) status = execute_thumb_bl_suffix(first, second, current_address, result);
             } else if (execute_current) status = execute_thumb(first, current_address, result);
             if (active_it != 0U && status != StepStatus::ExceptionTaken && thumb_state()) advance_it_state();
         } else {
-            const std::uint32_t instruction = memory_.fetch32(current_address);
+            const std::uint32_t instruction = memory_.fetch32(current_address, memory_privilege());
             pc_ = current_address + 4U; result.opcode = instruction; result.instruction_size = 4U;
             status = execute_arm(instruction, current_address, result);
         }
