@@ -21,8 +21,6 @@ enum class ModuleLinkError : std::uint8_t {
     InvalidLibraryRecord,
     InvalidPointer,
     UnmappedMemory,
-    InvalidVariableRelocation,
-    UnsupportedVariableRelocation,
     ImageTooLarge,
     OutOfMemory,
 };
@@ -47,20 +45,11 @@ struct SceSymbolExport {
     std::uint32_t address{};
 };
 
-// Variable import references are encoded separately from function stub pointers.
-// patch_address is already rebased into the importing module's guest address space.
-struct SceVariableRelocation {
-    std::uint32_t patch_address{};
-    std::uint8_t code{};
-    std::uint32_t addend{};
-};
-
 struct SceSymbolImport {
     std::uint32_t nid{};
-    // Function: address of the three-word ARM import stub.
-    // Variable: address of the 4-byte variable-relocation header in guest memory.
+    // Function imports point to a guest code stub. Variable imports point to
+    // a guest pointer slot that the linker must eventually populate.
     std::uint32_t entry_address{};
-    std::vector<SceVariableRelocation> variable_relocations{};
 };
 
 struct SceLibraryExport {
@@ -112,9 +101,6 @@ struct ResolvedSymbolImport {
     ImportedSymbolKind kind{ImportedSymbolKind::Function};
     std::uint32_t importing_entry_address{};
     std::uint32_t target_address{};
-    std::string library_name{};
-    std::uint16_t library_version{};
-    std::vector<SceVariableRelocation> variable_relocations{};
 };
 
 struct UnresolvedSymbolImport {
@@ -123,9 +109,6 @@ struct UnresolvedSymbolImport {
     ImportedSymbolKind kind{ImportedSymbolKind::Function};
     std::uint32_t importing_entry_address{};
     bool weak{false};
-    std::string library_name{};
-    std::uint16_t library_version{};
-    std::vector<SceVariableRelocation> variable_relocations{};
 };
 
 struct ModuleResolveResult {
@@ -134,20 +117,15 @@ struct ModuleResolveResult {
     std::vector<ResolvedSymbolImport> resolved{};
     std::vector<UnresolvedSymbolImport> unresolved{};
 
-    // Weak function imports may be serviced by their HLE trap stub later. A
-    // variable import cannot safely be skipped because its references contain
-    // address-dependent relocation values, even when the import is marked weak.
     [[nodiscard]] bool complete() const noexcept {
         return error == ModuleLinkError::None &&
             std::none_of(unresolved.begin(), unresolved.end(),
-                         [](const UnresolvedSymbolImport& symbol) {
-                             return !symbol.weak || symbol.kind == ImportedSymbolKind::Variable;
-                         });
+                         [](const UnresolvedSymbolImport& symbol) { return !symbol.weak; });
     }
 };
 
-// Parses SCE import/export metadata and produces a deterministic provider link plan.
-// It does not modify guest memory.
+// Stage 5 parser and read-only NID resolver. It produces a deterministic link
+// plan; it does not patch function stubs or write imported variable pointers.
 class SceModuleLinker final {
 public:
     [[nodiscard]] static ModuleParseResult parse(
