@@ -100,3 +100,14 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
             └── virtual_memory_tests.cpp
 
 Extend this project in small testable increments. Do not claim console/game compatibility from subsystem smoke tests alone.
+
+
+## Stage 6A — Safe function import linking
+
+- Preserves import-library version and flags from SCE metadata.
+- Resolves an import only when library NID, exact library name, importable export flag, and minimum library version match. A higher compatible provider version wins; an ambiguous best-version provider is rejected.
+- Adds a transactional ARM function-stub patcher. Each supported stub is written as ARMv7 MOVW/MOVT/BX with target-state exchange, after checking the complete stub and executable target.
+- Temporarily enables write access only on affected guest mappings, restores their original page permissions, and restores original stub words if a write or permission-restore step fails.
+- Extends the ARM interpreter with MOVW/MOVT, which are required by the generated import veneer.
+
+This is not yet a game-ready kernel. Variable imports (which use separate relocation-reference records), TLS, HLE NID implementations, module lifecycle, thread/process services, GXM GPU rendering, audio/input and Android integration remain unsupported. Unresolved strong imports stop linking; unresolved weak function imports are left at their original module stubs. The import patcher never fabricates HLE addresses.
