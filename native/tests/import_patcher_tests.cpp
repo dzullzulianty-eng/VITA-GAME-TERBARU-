@@ -180,6 +180,7 @@ void test_hle_function_trap_dispatches_and_returns_to_guest_stub() {
 
     Armv7Cpu cpu(memory.virtual_memory);
     cpu.reset(kStub, false);
+    cpu.set_cpsr_value((cpu.cpsr_value() & ~cpsr::ModeMask) | mode_bits(CpuMode::User));
     cpu.set_register(0U, 19U);
     cpu.set_register(1U, 23U);
     cpu.set_register(14U, kVirtualBase + 0x180U);

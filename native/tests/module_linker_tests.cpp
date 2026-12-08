@@ -1,5 +1,6 @@
 #include "vitabru/armv7/module_linker.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <exception>
@@ -400,7 +401,7 @@ void test_variable_reference_patch_bounds_are_validated() {
     write32(memory, kVariableSlot, 12U << 4U);
     const std::uint32_t format1 = 1U | (0U << 4U) | (2U << 8U);
     write32(memory, kVariableSlot + 4U, format1);
-    write32(memory, kVariableSlot + 8U, 0x3FFCU);
+    write32(memory, kVariableSlot + 8U, 0x3FFDU);
     const std::array<LoadedSegmentInfo, 1U> segments{memory.segment};
     const auto result = SceModuleLinker::parse(
         memory.virtual_memory, kModuleInfoImporter, segments);
