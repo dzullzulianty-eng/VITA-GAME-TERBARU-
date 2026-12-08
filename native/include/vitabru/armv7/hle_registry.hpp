@@ -17,7 +17,7 @@ struct HleDispatchResult { HleDispatchError error{HleDispatchError::None}; std::
 
 // Guest AAPCS32 call context. Return values are staged until the callback succeeds.
 struct HleCallContext final {
-    Armv7Cpu& cpu;
+    const Armv7Cpu& cpu;
     VirtualMemory& memory;
     std::uint32_t thread_id{};
     std::uint32_t process_id{};

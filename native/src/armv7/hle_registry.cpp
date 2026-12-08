@@ -38,9 +38,17 @@ std::optional<std::uint32_t> HleCallContext::argument_word(std::size_t index) co
         const std::uint64_t stack_pointer = cpu.user_register_value(13U);
         if ((stack_pointer & 3U) != 0U) return std::nullopt;
 
-        const std::uint64_t address = stack_pointer + word_index * 4U;
-        if (address + 4U > (std::uint64_t{1} << 32U)) return std::nullopt;
+        constexpr std::uint64_t kAddressSpaceEnd = std::uint64_t{1} << 32U;
+        constexpr std::uint64_t kWordSize = sizeof(std::uint32_t);
+        if (stack_pointer > kAddressSpaceEnd - kWordSize) return std::nullopt;
 
+        const std::uint64_t maximum_offset =
+            kAddressSpaceEnd - kWordSize - stack_pointer;
+        if (word_index > maximum_offset / kWordSize) return std::nullopt;
+
+        // The bounds check above proves both operations stay inside the guest
+        // address space and cannot wrap a host uint64_t.
+        const std::uint64_t address = stack_pointer + word_index * kWordSize;
         return memory.read32(static_cast<std::uint32_t>(address), MemoryPrivilege::User);
     } catch (...) {
         return std::nullopt;
