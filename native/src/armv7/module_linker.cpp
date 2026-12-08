@@ -157,7 +157,8 @@ void validate_pointer_array(
 
 [[nodiscard]] std::vector<SceSymbolImport> parse_import_symbols(
     VirtualMemory& memory, std::uint32_t nid_table, std::uint32_t entry_table,
-    std::size_t count, std::span<const LoadedSegmentInfo> segments,
+    std::size_t count, std::size_t required_entry_size,
+    std::span<const LoadedSegmentInfo> segments,
     const ModuleParserConfig& config, const char* description) {
     if (count > config.maximum_symbols_per_library) {
         throw ParseFailure{ModuleLinkError::ImageTooLarge,
@@ -169,21 +170,172 @@ void validate_pointer_array(
     std::vector<SceSymbolImport> symbols;
     symbols.reserve(count);
     for (std::size_t i = 0U; i < count; ++i) {
-        const std::uint64_t nid_address =
-            static_cast<std::uint64_t>(nid_table) + i * 4U;
-        const std::uint64_t entry_address =
-            static_cast<std::uint64_t>(entry_table) + i * 4U;
+        const std::uint64_t nid_address = static_cast<std::uint64_t>(nid_table) + i * 4U;
+        const std::uint64_t entry_address = static_cast<std::uint64_t>(entry_table) + i * 4U;
         if (nid_address > std::numeric_limits<std::uint32_t>::max() ||
             entry_address > std::numeric_limits<std::uint32_t>::max()) {
             throw ParseFailure{ModuleLinkError::InvalidPointer, "Import table address overflows"};
         }
+
         const std::uint32_t nid = read_u32(memory, static_cast<std::uint32_t>(nid_address));
         const std::uint32_t address = read_u32(memory, static_cast<std::uint32_t>(entry_address));
-        if (address == 0U || find_segment_for_address(segments, address & ~1U, 1U) == nullptr) {
+        if (address == 0U || (address & 3U) != 0U ||
+            find_segment_for_address(segments, address, required_entry_size) == nullptr) {
             throw ParseFailure{ModuleLinkError::InvalidPointer,
-                               std::string(description) + " entry does not point into loaded PT_LOAD memory"};
+                               std::string(description) + " entry does not fit inside one loaded PT_LOAD segment"};
         }
-        symbols.push_back({nid, address});
+        for (std::size_t byte = 0U; byte < required_entry_size; ++byte) {
+            const std::uint64_t current = static_cast<std::uint64_t>(address) + byte;
+            if (current > std::numeric_limits<std::uint32_t>::max() ||
+                !memory.is_mapped(static_cast<std::uint32_t>(current),
+                                  MemoryAccess::Read, MemoryPrivilege::User)) {
+                throw ParseFailure{ModuleLinkError::UnmappedMemory,
+                                   std::string(description) + " entry is not readable by the user process"};
+            }
+        }
+        symbols.push_back({nid, address, {}});
+    }
+    return symbols;
+}
+
+[[nodiscard]] std::uint8_t variable_relocation_width(std::uint8_t code) {
+    switch (code) {
+    case 0U:   // R_ARM_NONE
+    case 40U:  // R_ARM_V4BX (no data patch on ARMv7)
+    case 255U: // SCE R_BASE marker
+        return 0U;
+    case 8U:   // R_ARM_ABS8
+        return 1U;
+    case 2U:   // R_ARM_ABS32
+    case 3U:   // R_ARM_REL32
+    case 38U:  // R_ARM_TARGET1
+    case 41U:  // R_ARM_TARGET2
+    case 42U:  // R_ARM_PREL31
+        return 4U;
+    default:
+        throw ParseFailure{ModuleLinkError::UnsupportedVariableRelocation,
+                           "Variable import uses a relocation code that is not implemented"};
+    }
+}
+
+[[nodiscard]] std::vector<SceSymbolImport> parse_variable_import_symbols(
+    VirtualMemory& memory, std::uint32_t nid_table, std::uint32_t entry_table,
+    std::size_t count, std::span<const LoadedSegmentInfo> segments,
+    const ModuleParserConfig& config) {
+    if (count > config.maximum_symbols_per_library) {
+        throw ParseFailure{ModuleLinkError::ImageTooLarge,
+                           "Variable import count exceeds the configured limit"};
+    }
+    validate_pointer_array(nid_table, count, segments, "Variable import NID table");
+    validate_pointer_array(entry_table, count, segments, "Variable import reference table");
+
+    std::vector<SceSymbolImport> symbols;
+    symbols.reserve(count);
+    for (std::size_t i = 0U; i < count; ++i) {
+        const std::uint64_t nid_address = static_cast<std::uint64_t>(nid_table) + i * 4U;
+        const std::uint64_t pointer_address = static_cast<std::uint64_t>(entry_table) + i * 4U;
+        if (nid_address > std::numeric_limits<std::uint32_t>::max() ||
+            pointer_address > std::numeric_limits<std::uint32_t>::max()) {
+            throw ParseFailure{ModuleLinkError::InvalidPointer,
+                               "Variable import array address overflows"};
+        }
+
+        const std::uint32_t nid = read_u32(memory, static_cast<std::uint32_t>(nid_address));
+        const std::uint32_t reference_address =
+            read_u32(memory, static_cast<std::uint32_t>(pointer_address));
+        if (reference_address == 0U || (reference_address & 3U) != 0U ||
+            find_segment_for_address(segments, reference_address, 4U) == nullptr) {
+            throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                               "Variable import reference header is not inside a loaded PT_LOAD segment"};
+        }
+
+        const std::uint32_t header = read_u32(memory, reference_address);
+        if ((header & 0xF000000FU) != 0U) {
+            throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                               "Variable import reference header has non-zero reserved bits"};
+        }
+        const std::uint32_t total_size = (header >> 4U) & 0x00FFFFFFU;
+        if (total_size < 4U || total_size > config.maximum_table_bytes ||
+            find_segment_for_address(segments, reference_address, total_size) == nullptr) {
+            throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                               "Variable import reference block has an invalid or out-of-range size"};
+        }
+
+        SceSymbolImport symbol;
+        symbol.nid = nid;
+        symbol.entry_address = reference_address;
+
+        std::uint64_t cursor = static_cast<std::uint64_t>(reference_address) + 4U;
+        const std::uint64_t end = static_cast<std::uint64_t>(reference_address) + total_size;
+        while (cursor < end) {
+            if (end - cursor < 4U || cursor > std::numeric_limits<std::uint32_t>::max()) {
+                throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                                   "Variable import relocation record is truncated"};
+            }
+            const std::uint32_t first =
+                read_u32(memory, static_cast<std::uint32_t>(cursor));
+            const std::uint8_t format = static_cast<std::uint8_t>(first & 0x0FU);
+            const std::uint8_t patch_segment = static_cast<std::uint8_t>((first >> 4U) & 0x0FU);
+            const std::uint8_t code = static_cast<std::uint8_t>((first >> 8U) & 0xFFU);
+            std::uint32_t addend = 0U;
+            std::uint32_t offset = 0U;
+            std::uint32_t record_size = 0U;
+
+            if (format == 1U) {
+                record_size = 8U;
+                if (end - cursor < record_size) {
+                    throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                                       "Format-1 variable relocation is truncated"};
+                }
+                addend = (first >> 16U) & 0xFFFFU;
+                offset = read_u32(memory, static_cast<std::uint32_t>(cursor + 4U));
+            } else if (format == 2U) {
+                record_size = 12U;
+                if (end - cursor < record_size || (first & 0xFFFF0000U) != 0U) {
+                    throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                                       "Format-2 variable relocation is truncated or has non-zero reserved bits"};
+                }
+                offset = read_u32(memory, static_cast<std::uint32_t>(cursor + 4U));
+                addend = read_u32(memory, static_cast<std::uint32_t>(cursor + 8U));
+            } else {
+                throw ParseFailure{ModuleLinkError::UnsupportedVariableRelocation,
+                                   "Variable import reference blocks support only SCE formats 1 and 2"};
+            }
+
+            const std::uint8_t width = variable_relocation_width(code);
+            const LoadedSegmentInfo* segment = find_segment(segments, patch_segment);
+            if (segment == nullptr ||
+                static_cast<std::uint64_t>(offset) + std::max<std::uint8_t>(width, 1U) >
+                    segment->memory_size) {
+                throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                                   "Variable relocation patch offset exceeds its selected PT_LOAD segment"};
+            }
+            if (width == 4U && (offset & 3U) != 0U) {
+                throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                                   "32-bit variable relocation target is not word-aligned"};
+            }
+            const std::uint64_t patch_address =
+                static_cast<std::uint64_t>(segment->segment_virtual_address) + offset;
+            if (patch_address + std::max<std::uint8_t>(width, 1U) >
+                    (std::uint64_t{1} << 32U)) {
+                throw ParseFailure{ModuleLinkError::InvalidVariableRelocation,
+                                   "Variable relocation target overflows guest address space"};
+            }
+            for (std::uint8_t byte = 0U; byte < width; ++byte) {
+                const std::uint32_t address =
+                    static_cast<std::uint32_t>(patch_address + byte);
+                if (!memory.is_mapped(address, MemoryAccess::Read, MemoryPrivilege::User)) {
+                    throw ParseFailure{ModuleLinkError::UnmappedMemory,
+                                       "Variable relocation target is not readable by the user process"};
+                }
+            }
+
+            symbol.variable_relocations.push_back({
+                static_cast<std::uint32_t>(patch_address), code, addend
+            });
+            cursor += record_size;
+        }
+        symbols.push_back(std::move(symbol));
     }
     return symbols;
 }
@@ -388,12 +540,12 @@ void validate_pointer_array(
         library.weak = (flags & 0x0008U) != 0U;
         library.name = read_string(memory, name_pointer, segments, config);
         library.functions = parse_import_symbols(
-            memory, function_nids, function_entries, function_count,
+            memory, function_nids, function_entries, function_count, 12U,
             segments, config, "SCE function import");
         if (size == kImportRecordSizeLegacy) {
-            library.variables = parse_import_symbols(
+            library.variables = parse_variable_import_symbols(
                 memory, variable_nids, variable_entries, variable_count,
-                segments, config, "SCE variable import");
+                segments, config);
         }
         result.push_back(std::move(library));
         cursor += size;
@@ -414,6 +566,8 @@ const char* module_link_error_name(ModuleLinkError error) noexcept {
     case ModuleLinkError::InvalidLibraryRecord: return "invalid-library-record";
     case ModuleLinkError::InvalidPointer: return "invalid-pointer";
     case ModuleLinkError::UnmappedMemory: return "unmapped-memory";
+    case ModuleLinkError::InvalidVariableRelocation: return "invalid-variable-relocation";
+    case ModuleLinkError::UnsupportedVariableRelocation: return "unsupported-variable-relocation";
     case ModuleLinkError::ImageTooLarge: return "image-too-large";
     case ModuleLinkError::OutOfMemory: return "out-of-memory";
     }
@@ -501,11 +655,11 @@ ModuleResolveResult SceModuleLinker::resolve_imports(
                 if (match == nullptr) {
                     result.unresolved.push_back({library.library_nid, symbol.nid,
                                                  ImportedSymbolKind::Function, symbol.entry_address,
-                                                 library.weak});
+                                                 library.weak, library.name, library.version, {}});
                 } else {
                     result.resolved.push_back({library.library_nid, symbol.nid,
                                                ImportedSymbolKind::Function, symbol.entry_address,
-                                               match->address});
+                                               match->address, library.name, library.version, {}});
                 }
             }
 
@@ -526,11 +680,13 @@ ModuleResolveResult SceModuleLinker::resolve_imports(
                 if (match == nullptr) {
                     result.unresolved.push_back({library.library_nid, symbol.nid,
                                                  ImportedSymbolKind::Variable, symbol.entry_address,
-                                                 library.weak});
+                                                 library.weak, library.name, library.version,
+                                                 symbol.variable_relocations});
                 } else {
                     result.resolved.push_back({library.library_nid, symbol.nid,
                                                ImportedSymbolKind::Variable, symbol.entry_address,
-                                               match->address});
+                                               match->address, library.name, library.version,
+                                               symbol.variable_relocations});
                 }
             }
         }

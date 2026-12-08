@@ -138,7 +138,7 @@ ImportPatchResult SceImportPatcher::apply(
             }
             try {
                 (void)memory.translate(target_address, MemoryAccess::Execute,
-                                       MemoryPrivilege::User);
+                                       MemoryPrivilege::Kernel);
             } catch (const std::exception& error) {
                 return failure(ImportPatchError::InvalidTargetAddress,
                                std::string("Resolved function target is not executable: ") + error.what());
@@ -156,7 +156,7 @@ ImportPatchResult SceImportPatcher::apply(
                 try {
                     const AddressTranslation translation =
                         memory.translate(word_address, MemoryAccess::Execute,
-                                         MemoryPrivilege::User);
+                                         MemoryPrivilege::Kernel);
                     patch.original[word] = memory.read32(word_address, MemoryPrivilege::Kernel);
 
                     auto writable = translation.permissions;
