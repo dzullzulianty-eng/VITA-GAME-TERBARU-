@@ -33,14 +33,14 @@ The standard initialize path currently accepts DEFAULT flags only, requires the 
 - Index type is limited to U16 or U32, index data alignment is checked, and indices are copied into host-owned storage before the draw is queued.
 - Maximum indices per draw: 1,048,576. Maximum indices in one scene: 4,194,304. Maximum draws per scene: 4,096. Maximum live render targets: 64.
 - Context destruction during a scene, render-target destruction while in use, and GXM termination while resources remain are rejected.
-- GXM backend calls are serialized by the runtime mutex. A backend must not re-enter the same runtime from one of its callbacks.
+- GXM backend calls are serialized by the runtime mutex and the backend interface is non-throwing. A backend must not re-enter the same runtime from one of its callbacks. Scene submission is synchronous in this stage; asynchronous GPU-fence completion is future work. Backend implementations must catch their own platform exceptions and return an Error value.
 
 ## What this stage does not implement
 
 This is a GXM command front end, not a finished GPU renderer:
 
 - No OpenGL ES or Vulkan backend is included.
-- No GXP program parser, USSE instruction decoder or GXP-to-GLSL/SPIR-V translator is included.
+- No GXP program parser, USSE instruction decoder or GXP-to-GLSL/SPIR-V translator is included. The VitaGL base-vertex extension encoded into the low 24 bits of indexType is also rejected; only the exact SDK U16/U32 enum values are accepted.
 - Vertex-stream lengths and attribute formats are not inferred yet; only the stream start address is validated. A real backend must parse program metadata and validate complete attribute fetch ranges before touching data.
 - Color/depth surface records are range-checked but their embedded GPU formats, tiling, address swizzling and backing allocations are not decoded.
 - Textures, texture formats/compression, palettes, uniforms, blending, depth/stencil state, viewport/scissor, visibility buffers, transfer operations, sync-object semantics, deferred contexts and display queue are not implemented.
@@ -48,7 +48,7 @@ This is a GXM command front end, not a finished GPU renderer:
 - The current process model still shares one VirtualMemory; process-isolated GPU address spaces and device/queue scheduling are future work.
 - No Android JNI surface, presentation integration, APK, retail SELF decryption or end-to-end game boot path is included.
 
-The runtime intentionally returns explicit unsupported/validation errors instead of silently treating an unimplemented GPU feature as a successful draw. A passing GXM unit test verifies the host-side validation and command contract only. It does not prove shader execution, framebuffer output, compatibility with any commercial title, or a fix for the black screen.
+The runtime revalidates context buffers, bound programs, vertex streams, surfaces and sync-object pointers at scene submission, because guest mappings can change after initial binding. The runtime intentionally returns explicit unsupported/validation errors instead of silently treating an unimplemented GPU feature as a successful draw. A passing GXM unit test verifies the host-side validation and command contract only. It does not prove shader execution, framebuffer output, compatibility with any commercial title, or a fix for the black screen.
 
 ## Next stages
 

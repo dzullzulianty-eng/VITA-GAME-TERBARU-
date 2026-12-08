@@ -1,6 +1,7 @@
 #include "vitabru/gxm/runtime.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <limits>
 #include <new>
 #include <utility>
@@ -138,9 +139,7 @@ Result Runtime::failure(Error error, const char* message) const {
 
 Result Runtime::backend_failure(Error error, const char* operation) const {
     if (error == Error::None) return {};
-    if (error == Error::OutOfMemory) return make_result(error, std::string(operation) + ": backend out of memory");
-    return make_result(error == Error::Unsupported ? Error::Unsupported : Error::BackendFailure,
-                       std::string(operation) + ": backend rejected operation (" + error_name(error) + ")");
+    return make_result(error, std::string(operation) + ": backend rejected operation (" + error_name(error) + ")");
 }
 
 Result Runtime::initialize(std::uint32_t guest_params_address) {
@@ -550,7 +549,24 @@ Result Runtime::end_scene(std::uint32_t context_handle,
         !read_notification(fragment_notification_address, fragment_notification))
         return failure(Error::InvalidPointer, "GXM end-scene notification or destination is not valid");
 
+    const ContextInfo& context_info = context->second.info;
+    if (!validate_guest_buffer_pair(context_info.host_mem, context_info.host_mem_size) ||
+        !validate_guest_buffer_pair(context_info.vdm_ring_buffer_mem, context_info.vdm_ring_buffer_mem_size) ||
+        !validate_guest_buffer_pair(context_info.vertex_ring_buffer_mem, context_info.vertex_ring_buffer_mem_size) ||
+        !validate_guest_buffer_pair(context_info.fragment_ring_buffer_mem, context_info.fragment_ring_buffer_mem_size) ||
+        !validate_guest_buffer_pair(context_info.fragment_usse_ring_buffer_mem, context_info.fragment_usse_ring_buffer_mem_size))
+        return failure(Error::InvalidPointer, "A GXM context buffer became inaccessible before scene submission");
+
     const ScenePacket& pending_scene = context->second.scene;
+    for (const DrawCommand& command : pending_scene.draws) {
+        if (!validate_guest_range(command.vertex_program, sizeof(std::uint32_t), MemoryAccess::Read) ||
+            !validate_guest_range(command.fragment_program, sizeof(std::uint32_t), MemoryAccess::Read))
+            return failure(Error::InvalidPointer, "A bound GXM program became inaccessible before scene submission");
+        for (const std::uint32_t stream_address : command.vertex_streams) {
+            if (stream_address != 0U && !validate_guest_range(stream_address, 1U, MemoryAccess::Read))
+                return failure(Error::InvalidPointer, "A bound vertex stream became inaccessible before scene submission");
+        }
+    }
     if ((pending_scene.color_surface != 0U &&
          !validate_guest_range(pending_scene.color_surface, abi::kColorSurfaceSize, MemoryAccess::Read)) ||
         (pending_scene.depth_stencil_surface != 0U &&

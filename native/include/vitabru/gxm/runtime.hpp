@@ -107,18 +107,21 @@ struct ScenePacket {
 // virtual address and access it through the supplied VirtualMemory with User privilege.
 // The runtime owns validation and index snapshots; the backend owns GXP/USSE decoding,
 // texture interpretation, rasterization, synchronization and presentation.
+// Backend methods must be non-throwing: catch platform exceptions internally and
+// translate them to Error. submit_scene is synchronous in this stage and must not
+// return success until the scene's guest notifications are safe to signal.
 class Backend {
 public:
     virtual ~Backend() = default;
 
-    [[nodiscard]] virtual Error initialize(const InitializeInfo& info) = 0;
-    [[nodiscard]] virtual Error terminate() = 0;
-    [[nodiscard]] virtual Error create_context(std::uint32_t handle, const ContextInfo& info) = 0;
-    [[nodiscard]] virtual Error destroy_context(std::uint32_t handle) = 0;
-    [[nodiscard]] virtual Error create_render_target(std::uint32_t handle, const RenderTargetInfo& info) = 0;
-    [[nodiscard]] virtual Error destroy_render_target(std::uint32_t handle) = 0;
+    [[nodiscard]] virtual Error initialize(const InitializeInfo& info) noexcept = 0;
+    [[nodiscard]] virtual Error terminate() noexcept = 0;
+    [[nodiscard]] virtual Error create_context(std::uint32_t handle, const ContextInfo& info) noexcept = 0;
+    [[nodiscard]] virtual Error destroy_context(std::uint32_t handle) noexcept = 0;
+    [[nodiscard]] virtual Error create_render_target(std::uint32_t handle, const RenderTargetInfo& info) noexcept = 0;
+    [[nodiscard]] virtual Error destroy_render_target(std::uint32_t handle) noexcept = 0;
     [[nodiscard]] virtual Error submit_scene(const ScenePacket& scene,
-                                             armv7::VirtualMemory& guest_memory) = 0;
+                                             armv7::VirtualMemory& guest_memory) noexcept = 0;
 };
 
 class Runtime final {

@@ -99,13 +99,13 @@ public:
         return result;
     }
 
-    Error initialize(const InitializeInfo&) override { ++initialize_calls; return consume_error(); }
-    Error terminate() override { ++terminate_calls; return consume_error(); }
-    Error create_context(std::uint32_t, const ContextInfo&) override { ++create_context_calls; return consume_error(); }
-    Error destroy_context(std::uint32_t) override { ++destroy_context_calls; return consume_error(); }
-    Error create_render_target(std::uint32_t, const RenderTargetInfo&) override { ++create_target_calls; return consume_error(); }
-    Error destroy_render_target(std::uint32_t) override { ++destroy_target_calls; return consume_error(); }
-    Error submit_scene(const ScenePacket& scene, VirtualMemory&) override {
+    Error initialize(const InitializeInfo&) noexcept override { ++initialize_calls; return consume_error(); }
+    Error terminate() noexcept override { ++terminate_calls; return consume_error(); }
+    Error create_context(std::uint32_t, const ContextInfo&) noexcept override { ++create_context_calls; return consume_error(); }
+    Error destroy_context(std::uint32_t) noexcept override { ++destroy_context_calls; return consume_error(); }
+    Error create_render_target(std::uint32_t, const RenderTargetInfo&) noexcept override { ++create_target_calls; return consume_error(); }
+    Error destroy_render_target(std::uint32_t) noexcept override { ++destroy_target_calls; return consume_error(); }
+    Error submit_scene(const ScenePacket& scene, VirtualMemory&) noexcept override {
         ++submit_calls;
         last_scene = scene;
         return consume_error();
@@ -270,6 +270,33 @@ void test_backend_submission_failure_keeps_scene_open_and_skips_notifications() 
     CHECK(guest.memory.read32(kVirtualBase + 0x290U, MemoryPrivilege::User) == 0xAABBCCDDU);
 }
 
+
+void test_guest_stream_is_revalidated_before_scene_submission() {
+    GuestFixture guest;
+    RecordingBackend backend;
+    Runtime runtime(guest.memory, backend);
+    initialize_runtime(guest, runtime);
+    guest.put_context_params();
+    guest.put_render_target_params();
+
+    const auto context = runtime.create_context(kVirtualBase + 0x120U);
+    const auto target = runtime.create_render_target(kVirtualBase + 0x150U);
+    CHECK(context && target);
+    CHECK(runtime.set_vertex_program(context.handle, kVirtualBase + 0x220U));
+    CHECK(runtime.set_fragment_program(context.handle, kVirtualBase + 0x224U));
+    CHECK(runtime.set_vertex_stream(context.handle, 0U, kVirtualBase + 0x7200U));
+
+    guest.put16(kVirtualBase + 0x260U, 0U);
+    guest.put16(kVirtualBase + 0x262U, 1U);
+    guest.put16(kVirtualBase + 0x264U, 2U);
+    CHECK(runtime.begin_scene(context.handle, target.handle, 0U, 0U, 0U, 0U, 0U, 0U));
+    CHECK(runtime.draw(context.handle, 0U, 0U, kVirtualBase + 0x260U, 3U));
+
+    guest.memory.unmap(kVirtualBase + 0x7000U, 0x1000U);
+    CHECK(runtime.end_scene(context.handle, 0U, 0U).error == Error::InvalidPointer);
+    CHECK(backend.submit_calls == 0U);
+}
+
 void test_malformed_render_target_and_lifecycle_order_are_rejected() {
     GuestFixture guest;
     RecordingBackend backend;
@@ -296,6 +323,7 @@ int main() {
         {"GXM guest memory permission checks", test_unmapped_and_user_inaccessible_guest_ranges_are_rejected},
         {"GXM draw validation", test_draw_rejects_missing_programs_bad_format_and_out_of_range_indices},
         {"GXM backend failure semantics", test_backend_submission_failure_keeps_scene_open_and_skips_notifications},
+        {"GXM revalidates guest resources before submission", test_guest_stream_is_revalidated_before_scene_submission},
         {"GXM malformed target and lifecycle", test_malformed_render_target_and_lifecycle_order_are_rejected}
     };
 
