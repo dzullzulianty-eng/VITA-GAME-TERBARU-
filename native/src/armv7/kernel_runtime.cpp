@@ -205,59 +205,164 @@ std::optional<std::uint32_t> KernelThreadManager::guest_pc(std::uint32_t id)cons
 }
 
 // Immediate, non-blocking mutex/semaphore/event-flag operations.
-std::uint32_t KernelSyncManager::create(Object o){if(!next_id_)throw std::overflow_error("Sync object IDs exhausted");auto id=next_id_++;objects_.emplace(id,o);return id;}
-KernelSyncResult KernelSyncManager::create_mutex(){try{return {KernelSyncStatus::Acquired,create(Object{Kind::Mutex}),0};}catch(...){return {KernelSyncStatus::Overflow,0,0};}}
-KernelSyncResult KernelSyncManager::try_lock_mutex(std::uint32_t h,std::uint32_t tid){
- auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::Mutex||!tid)return {KernelSyncStatus::InvalidHandle,h,0};
- if(i->second.owner)return {KernelSyncStatus::WouldBlock,h,0};i->second.owner=tid;return {KernelSyncStatus::Acquired,h,0};
+std::uint32_t KernelSyncManager::create(Object object) {
+    if (!next_id_) throw std::overflow_error("Sync object IDs exhausted");
+    const std::uint32_t id = next_id_++;
+    objects_.emplace(id, object);
+    return id;
 }
-KernelSyncResult KernelSyncManager::unlock_mutex(std::uint32_t h,std::uint32_t tid){
- auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::Mutex)return {KernelSyncStatus::InvalidHandle,h,0};
- if(!tid||i->second.owner!=tid)return {KernelSyncStatus::NotOwner,h,0};i->second.owner=0;return {KernelSyncStatus::Released,h,0};
+
+KernelSyncResult KernelSyncManager::create_mutex() {
+    try {
+        return {KernelSyncStatus::Acquired, create(Object{Kind::Mutex}), 0U};
+    } catch (...) {
+        return {KernelSyncStatus::Overflow, 0U, 0U};
+    }
 }
-KernelSyncResult KernelSyncManager::create_semaphore(std::uint32_t initial,std::uint32_t maximum){
- if(!maximum||initial>maximum)return {KernelSyncStatus::InvalidArgument,0,0};
- try{Object o;o.kind=Kind::Semaphore;o.count=initial;o.maximum=maximum;return {KernelSyncStatus::Signaled,create(o),0};}catch(...){return {KernelSyncStatus::Overflow,0,0};}
+
+KernelSyncResult KernelSyncManager::try_lock_mutex(std::uint32_t handle, std::uint32_t thread_id) {
+    auto object = objects_.find(handle);
+    if (object == objects_.end() || object->second.kind != Kind::Mutex || thread_id == 0U) {
+        return {KernelSyncStatus::InvalidHandle, handle, 0U};
+    }
+    if (object->second.owner != 0U) {
+        return {KernelSyncStatus::WouldBlock, handle, 0U};
+    }
+    object->second.owner = thread_id;
+    return {KernelSyncStatus::Acquired, handle, 0U};
 }
-KernelSyncResult KernelSyncManager::try_wait_semaphore(std::uint32_t h,std::uint32_t n){
- auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::Semaphore||!n)return {KernelSyncStatus::InvalidHandle,h,0};
- if(i->second.count<n)return {KernelSyncStatus::WouldBlock,h,0};i->second.count-=n;return {KernelSyncStatus::Acquired,h,0};
+
+KernelSyncResult KernelSyncManager::unlock_mutex(std::uint32_t handle, std::uint32_t thread_id) {
+    auto object = objects_.find(handle);
+    if (object == objects_.end() || object->second.kind != Kind::Mutex) {
+        return {KernelSyncStatus::InvalidHandle, handle, 0U};
+    }
+    if (thread_id == 0U || object->second.owner != thread_id) {
+        return {KernelSyncStatus::NotOwner, handle, 0U};
+    }
+    object->second.owner = 0U;
+    return {KernelSyncStatus::Released, handle, 0U};
 }
-KernelSyncResult KernelSyncManager::signal_semaphore(std::uint32_t h,std::uint32_t n){
- auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::Semaphore||!n)return {KernelSyncStatus::InvalidHandle,h,0};
- if(n>i->second.maximum-i->second.count)return {KernelSyncStatus::Overflow,h,0};i->second.count+=n;return {KernelSyncStatus::Signaled,h,0};
+
+KernelSyncResult KernelSyncManager::create_semaphore(std::uint32_t initial, std::uint32_t maximum) {
+    if (maximum == 0U || initial > maximum) {
+        return {KernelSyncStatus::InvalidArgument, 0U, 0U};
+    }
+    try {
+        Object object;
+        object.kind = Kind::Semaphore;
+        object.count = initial;
+        object.maximum = maximum;
+        return {KernelSyncStatus::Signaled, create(object), 0U};
+    } catch (...) {
+        return {KernelSyncStatus::Overflow, 0U, 0U};
+    }
 }
-KernelSyncResult KernelSyncManager::create_event_flag(std::uint32_t bits){
- try{Object o;o.kind=Kind::EventFlag;o.bits=bits;return {KernelSyncStatus::Signaled,create(o),bits};}catch(...){return {KernelSyncStatus::Overflow,0,0};}
+
+KernelSyncResult KernelSyncManager::try_wait_semaphore(std::uint32_t handle, std::uint32_t count) {
+    auto object = objects_.find(handle);
+    if (object == objects_.end() || object->second.kind != Kind::Semaphore || count == 0U) {
+        return {KernelSyncStatus::InvalidHandle, handle, 0U};
+    }
+    if (object->second.count < count) {
+        return {KernelSyncStatus::WouldBlock, handle, 0U};
+    }
+    object->second.count -= count;
+    return {KernelSyncStatus::Acquired, handle, 0U};
 }
-KernelSyncResult KernelSyncManager::set_event_flag(std::uint32_t h,std::uint32_t bits){
- auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::EventFlag||!bits)return {KernelSyncStatus::InvalidHandle,h,0};
- i->second.bits|=bits;return {KernelSyncStatus::Signaled,h,i->second.bits};
+
+KernelSyncResult KernelSyncManager::signal_semaphore(std::uint32_t handle, std::uint32_t count) {
+    auto object = objects_.find(handle);
+    if (object == objects_.end() || object->second.kind != Kind::Semaphore || count == 0U) {
+        return {KernelSyncStatus::InvalidHandle, handle, 0U};
+    }
+    if (count > object->second.maximum - object->second.count) {
+        return {KernelSyncStatus::Overflow, handle, 0U};
+    }
+    object->second.count += count;
+    return {KernelSyncStatus::Signaled, handle, 0U};
 }
-KernelSyncResult KernelSyncManager::clear_event_flag(std::uint32_t h,std::uint32_t mask){
- auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::EventFlag)return {KernelSyncStatus::InvalidHandle,h,0};
- i->second.bits&=~mask;return {KernelSyncStatus::Released,h,i->second.bits};
+
+KernelSyncResult KernelSyncManager::create_event_flag(std::uint32_t bits) {
+    try {
+        Object object;
+        object.kind = Kind::EventFlag;
+        object.bits = bits;
+        return {KernelSyncStatus::Signaled, create(object), bits};
+    } catch (...) {
+        return {KernelSyncStatus::Overflow, 0U, 0U};
+    }
 }
-KernelSyncResult KernelSyncManager::try_wait_event_flag(std::uint32_t h,std::uint32_t mask,bool all,bool clear){
- auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::EventFlag||!mask)return {KernelSyncStatus::InvalidHandle,h,0};
- const auto matched=i->second.bits&mask;const bool ok=all?matched==mask:matched!=0U;if(!ok)return {KernelSyncStatus::WouldBlock,h,i->second.bits};
- if(clear)i->second.bits&=~matched;return {KernelSyncStatus::Satisfied,h,matched};
+
+KernelSyncResult KernelSyncManager::set_event_flag(std::uint32_t handle, std::uint32_t bits) {
+    auto object = objects_.find(handle);
+    if (object == objects_.end() || object->second.kind != Kind::EventFlag || bits == 0U) {
+        return {KernelSyncStatus::InvalidHandle, handle, 0U};
+    }
+    object->second.bits |= bits;
+    return {KernelSyncStatus::Signaled, handle, object->second.bits};
 }
-KernelRuntimeResult KernelSyncManager::destroy(std::uint32_t h){
- auto i=objects_.find(h);if(i==objects_.end())return kr(KernelRuntimeError::InvalidHandle,"Unknown sync object");
- if(i->second.kind==Kind::Mutex&&i->second.owner)return kr(KernelRuntimeError::ObjectBusy,"Mutex is still owned");
- objects_.erase(i);return {};
+
+KernelSyncResult KernelSyncManager::clear_event_flag(std::uint32_t handle, std::uint32_t mask) {
+    auto object = objects_.find(handle);
+    if (object == objects_.end() || object->second.kind != Kind::EventFlag) {
+        return {KernelSyncStatus::InvalidHandle, handle, 0U};
+    }
+    object->second.bits &= ~mask;
+    return {KernelSyncStatus::Released, handle, object->second.bits};
+}
+
+KernelSyncResult KernelSyncManager::try_wait_event_flag(
+    std::uint32_t handle, std::uint32_t mask, bool wait_all, bool clear) {
+    auto object = objects_.find(handle);
+    if (object == objects_.end() || object->second.kind != Kind::EventFlag || mask == 0U) {
+        return {KernelSyncStatus::InvalidHandle, handle, 0U};
+    }
+    const std::uint32_t matched = object->second.bits & mask;
+    const bool satisfied = wait_all ? matched == mask : matched != 0U;
+    if (!satisfied) {
+        return {KernelSyncStatus::WouldBlock, handle, object->second.bits};
+    }
+    if (clear) object->second.bits &= ~matched;
+    return {KernelSyncStatus::Satisfied, handle, matched};
+}
+
+KernelRuntimeResult KernelSyncManager::destroy(std::uint32_t handle) {
+    auto object = objects_.find(handle);
+    if (object == objects_.end()) {
+        return kr(KernelRuntimeError::InvalidHandle, "Unknown sync object");
+    }
+    if (object->second.kind == Kind::Mutex && object->second.owner != 0U) {
+        return kr(KernelRuntimeError::ObjectBusy, "Mutex is still owned");
+    }
+    objects_.erase(object);
+    return {};
 }
 
 // Module metadata -> provider linking -> imports. A module start/stop callback must
 // execute guest code; this manager never calls a host function pretending to be a guest entry.
 SceModuleManager::SceModuleManager(PhysicalMemory& p,VirtualMemory& m,const SceHleRegistry& h):physical_(p),memory_(m),hle_registry_(h){}
-std::optional<std::pair<std::uint32_t,bool>> SceModuleManager::resolve_entry(std::uint32_t encoded,std::span<const LoadedSegmentInfo> segments){
- if(!encoded)return std::nullopt;const auto index=static_cast<std::uint8_t>(encoded>>30U);const auto offset=encoded&0x3FFFFFFFU;
- auto it=std::find_if(segments.begin(),segments.end(),[index](const auto& s){return s.segment_index==index;});
- if(it==segments.end()||offset>=it->memory_size)return std::nullopt;
- const std::uint64_t va=static_cast<std::uint64_t>(it->segment_virtual_address)+offset;if(va>=kEnd32)return std::nullopt;
- const auto address=static_cast<std::uint32_t>(va);return std::pair<std::uint32_t,bool>{address&~1U,(address&1U)!=0U};
+std::optional<std::pair<std::uint32_t, bool>> SceModuleManager::resolve_entry(
+    std::uint32_t encoded, std::span<const LoadedSegmentInfo> segments) {
+    if (encoded == 0U) return std::nullopt;
+
+    const auto segment_index = static_cast<std::uint8_t>(encoded >> 30U);
+    const std::uint32_t offset = encoded & 0x3FFFFFFFU;
+    const auto segment = std::find_if(
+        segments.begin(), segments.end(),
+        [segment_index](const LoadedSegmentInfo& candidate) {
+            return candidate.segment_index == segment_index;
+        });
+    if (segment == segments.end() || offset >= segment->memory_size) return std::nullopt;
+
+    const std::uint64_t address =
+        static_cast<std::uint64_t>(segment->segment_virtual_address) + offset;
+    if (address >= kEnd32) return std::nullopt;
+
+    const auto guest_address = static_cast<std::uint32_t>(address);
+    return std::pair<std::uint32_t, bool>{
+        guest_address & ~1U, (guest_address & 1U) != 0U
+    };
 }
 KernelModuleResult SceModuleManager::load(std::string name,std::span<const std::uint8_t> file,ExecutableLoaderConfig config){
  if(name.empty()||file.empty())return {KernelRuntimeError::InvalidArgument,"Module name or file is empty",0};
