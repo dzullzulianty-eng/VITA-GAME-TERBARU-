@@ -48,6 +48,9 @@ struct ExecutableLoaderConfig {
     std::size_t maximum_mapped_size{64U * 1024U * 1024U};
     std::uint16_t maximum_program_headers{128U};
     std::uint16_t maximum_load_segments{32U};
+    std::size_t maximum_relocation_records{1U * 1024U * 1024U};
+    // ET_SCE_RELEXEC p_vaddr values are offsets from this page-aligned process base.
+    std::uint32_t relocatable_base{0x81000000U};
 };
 
 struct LoadedSegmentInfo {
@@ -75,8 +78,8 @@ struct LoadResult {
 
 [[nodiscard]] const char* load_error_name(LoadError error) noexcept;
 
-// Stage 3 loader for plain ARM ELF32 and unencrypted/uncompressed Vita FSELF images.
-// It deliberately does not decrypt retail SELF files or apply SCE relocation records.
+// Stage 4 loader for ARM ELF32, SCE relocation records and unencrypted Vita FSELF images.
+// Retail SELF decryption and Vita kernel/import services remain out of scope.
 class VitaExecutableLoader final {
 public:
     VitaExecutableLoader(PhysicalMemory& physical_memory, VirtualMemory& virtual_memory,

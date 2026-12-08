@@ -1,6 +1,6 @@
 # VITA BRU
 
-Android-first PlayStation Vita emulator project using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, physical/virtual memory primitives, and an initial ELF/SELF executable loader foundation. It is not yet a runnable PS Vita emulator and does not include an Android APK, full Vita kernel/HLE, PowerVR renderer, audio backend, or game installer.
+Android-first PlayStation Vita emulator project using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, physical/virtual memory primitives, and an ELF/SELF loader with a bounded subset of Vita relocations and compressed FSELF support. It is not yet a runnable PS Vita emulator and does not include an Android APK, full Vita kernel/HLE, PowerVR renderer, audio backend, or game installer.
 
 ## Stage 1 — ARMv7 CPU interpreter
 
@@ -27,25 +27,33 @@ The public Vita memory reference lists physical VRAM at 0x20000000–0x27FFFFFF 
 - BSS zero-fill and CPU entry-point handoff, including Thumb mode.
 - Rollback on mapping failures and explicit error codes for unsupported input.
 
-Current Stage 3 supports plain ELF32 ET_EXEC / ET_SCE_EXEC and unencrypted, uncompressed Vita FSELF segments. Retail encrypted SELF decryption, compressed SELF payloads, ET_SCE_RELEXEC relocations, imports/NIDs, TLS and dynamic modules are not implemented. These are necessary parts of broader Vita homebrew/commercial compatibility and are not implied by the current loader.
+The Stage 3 loader accepted ET_EXEC / ET_SCE_EXEC and uncompressed, unencrypted FSELF. Stage 4 adds selected ET_SCE_RELEXEC relocation and zlib-compressed FSELF support as documented in docs/ELF_SELF_LOADER_STAGE4.md. Retail encrypted SELF decryption, dual-patch long relocations, branch interworking/veneers, imports/NIDs, TLS, dynamic linking and kernel/HLE services remain unsupported.
 
-Note: the official Vita CMake toolchain enables FSELF compression by default unless `UNCOMPRESSED` is selected, so a standard build may be rejected by this initial loader. The accepted input profile and next required work are documented in docs/ELF_SELF_LOADER_STAGE3.md.
+## Stage 4 — SCE relocations and compressed FSELF
 
-See docs/ELF_SELF_LOADER_STAGE3.md.
+- Parses Vita `PT_SCE_RELA` short (8-byte) and long (12-byte) relocation records for `ET_SCE_RELEXEC`.
+- Rebases PT_LOAD segments, resolves `sce_module_info.module_start`, and supports selected ARM/Thumb relocations with bounds and instruction-opcode checks.
+- Decompresses unencrypted FSELF zlib/DEFLATE payloads with exact output-size and alignment-padding validation.
+- Uses transactional rollback for image mappings and the dedicated physical pool.
+- Adds positive relocation and compressed-FSELF fixtures plus malformed-input and rollback tests.
+
+Dual-patch long relocations, branch interworking/veneers, encrypted SELF, imports/NIDs and kernel/HLE services remain unsupported. See docs/ELF_SELF_LOADER_STAGE4.md for the supported relocation codes and exact limitations.
+
+See docs/ELF_SELF_LOADER_STAGE3.md and docs/ELF_SELF_LOADER_STAGE4.md.
 
 ## Current limitations
 
-No full ARMv7/NEON implementation, CP15/MMU/TLB, Vita firmware process map, relocations, NID resolver, kernel/HLE, thread scheduler, SGX543 command processor, shader translation, Vulkan backend, audio/input service, firmware manager, VPK/PKG installer, Android UI/JNI or APK assembly is present yet. Passing native unit tests does not imply game compatibility.
+No full ARMv7/NEON implementation, CP15/MMU/TLB, Vita firmware process map, NID resolver, kernel/HLE, thread scheduler, SGX543 command processor, shader translation, Vulkan backend, audio/input service, firmware manager, VPK/PKG installer, Android UI/JNI or APK assembly is present yet. Only the documented subset of static SCE relocations is applied; dual-patch long relocations, branch interworking and veneers are not implemented. Passing native unit tests does not imply game compatibility.
 
 ## Build and run native tests
 
-Requirements: CMake 3.22+ and a C++20 compiler.
+Requirements: CMake 3.22+, a C++20 compiler and zlib development headers/library.
 
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
     cmake --build build --parallel
     ctest --test-dir build --output-on-failure
 
-An Android NDK can build the native static library once its toolchain file is supplied. APK/JNI integration is planned for a later stage.
+The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the native static library once its toolchain file and an available zlib package/library are supplied. APK/JNI integration is planned for a later stage.
 
 ## Repository layout
 
@@ -55,7 +63,8 @@ An Android NDK can build the native static library once its toolchain file is su
     ├── docs/
     │   ├── ARM_CPU_STAGE1.md
     │   ├── VIRTUAL_MEMORY_STAGE2.md
-    │   └── ELF_SELF_LOADER_STAGE3.md
+    │   ├── ELF_SELF_LOADER_STAGE3.md
+    │   └── ELF_SELF_LOADER_STAGE4.md
     └── native/
         ├── CMakeLists.txt
         ├── include/vitabru/armv7/

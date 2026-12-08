@@ -1,10 +1,12 @@
 #include "vitabru/armv7/elf_loader.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <new>
 #include <stdexcept>
 #include <utility>
+#include <zlib.h>
 
 namespace vitabru::armv7 {
 namespace {
@@ -15,6 +17,7 @@ constexpr std::uint16_t kEtDyn = 3U;
 constexpr std::uint16_t kEtSceExec = 0xFE00U;
 constexpr std::uint16_t kEtSceRelExec = 0xFE04U;
 constexpr std::uint32_t kPtLoad = 1U;
+constexpr std::uint32_t kPtSceRela = 0x60000000U;
 constexpr std::uint32_t kPfExecute = 1U;
 constexpr std::uint32_t kPfWrite = 2U;
 constexpr std::uint32_t kPfRead = 4U;
@@ -37,18 +40,24 @@ struct ParseFailure {
 };
 
 struct ProgramSegment {
-    std::uint64_t file_offset{};
     std::uint32_t virtual_address{};
     std::uint32_t file_size{};
     std::uint32_t memory_size{};
     std::uint32_t flags{};
     std::uint32_t alignment{};
+    // Includes an initially zero-filled BSS tail so relocations can target any PT_LOAD bytes.
+    std::vector<std::uint8_t> contents{};
+};
+
+struct RelocationPayload {
+    std::vector<std::uint8_t> contents{};
 };
 
 struct ParsedImage {
     ExecutableFormat format{ExecutableFormat::Elf32};
     std::uint16_t elf_type{};
     std::uint32_t entry{};
+    bool relocatable{false};
     std::vector<ProgramSegment> load_segments{};
 };
 
@@ -93,6 +102,336 @@ struct ParsedImage {
         (flags & kPfExecute) != 0U,
         true
     };
+}
+
+
+[[nodiscard]] bool zero_bytes(std::span<const std::uint8_t> bytes) noexcept {
+    return std::all_of(bytes.begin(), bytes.end(), [](std::uint8_t value) { return value == 0U; });
+}
+
+[[nodiscard]] std::vector<std::uint8_t> inflate_exact(std::span<const std::uint8_t> compressed,
+                                                       std::size_t expected_size) {
+    if (compressed.size() > std::numeric_limits<uInt>::max() ||
+        expected_size > std::numeric_limits<uInt>::max()) {
+        throw ParseFailure{LoadError::ImageTooLarge, "Compressed SELF segment exceeds zlib's bounded input/output window"};
+    }
+    std::vector<std::uint8_t> output(expected_size);
+    std::uint8_t empty_output = 0U;
+    z_stream stream{};
+    stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(compressed.data()));
+    stream.avail_in = static_cast<uInt>(compressed.size());
+    stream.next_out = expected_size == 0U ? &empty_output : output.data();
+    stream.avail_out = expected_size == 0U ? 1U : static_cast<uInt>(expected_size);
+
+    if (inflateInit(&stream) != Z_OK)
+        throw ParseFailure{LoadError::OutOfMemory, "zlib could not initialize the FSELF decompression stream"};
+
+    const int status = inflate(&stream, Z_FINISH);
+    const uLong total_out = stream.total_out;
+    const uInt remaining = stream.avail_in;
+    const Bytef* remaining_data = stream.next_in;
+    const bool exact_output = total_out == expected_size;
+    bool padding_is_zero = remaining <= 3U;
+    if (padding_is_zero) {
+        for (uInt i = 0U; i < remaining; ++i) {
+            if (remaining_data[i] != 0U) {
+                padding_is_zero = false;
+                break;
+            }
+        }
+    }
+    (void)inflateEnd(&stream);
+
+    if (status != Z_STREAM_END || !exact_output || !padding_is_zero) {
+        throw ParseFailure{LoadError::InvalidSelfHeader,
+                           "Compressed FSELF segment is truncated, corrupt, has the wrong output size, or invalid alignment padding"};
+    }
+    return output;
+}
+
+[[nodiscard]] std::vector<std::uint8_t> extract_segment_payload(
+    std::span<const std::uint8_t> file, bool is_self, std::uint64_t segment_info_offset,
+    std::uint16_t program_header_index, std::uint32_t p_offset, std::uint32_t expected_size,
+    std::uint64_t self_file_size_bound, std::uint64_t self_header_length) {
+    std::uint64_t payload_offset = p_offset;
+    std::uint64_t payload_length = expected_size;
+    std::uint64_t compression = 1U;
+
+    if (is_self) {
+        const std::uint64_t info_offset = segment_info_offset +
+            static_cast<std::uint64_t>(program_header_index) * kSelfSegmentInfoSize;
+        if (!range_valid(info_offset, kSelfSegmentInfoSize, file.size()) ||
+            info_offset + kSelfSegmentInfoSize > self_header_length) {
+            throw ParseFailure{LoadError::InvalidSelfHeader, "SELF segment-info record is outside the metadata header"};
+        }
+        const std::size_t si = static_cast<std::size_t>(info_offset);
+        payload_offset = read_u64(file, si + 0x00U);
+        payload_length = read_u64(file, si + 0x08U);
+        compression = read_u64(file, si + 0x10U);
+        const std::uint64_t encryption = read_u64(file, si + 0x18U);
+
+        if (encryption != 2U) {
+            throw ParseFailure{LoadError::EncryptedSelfUnsupported,
+                               "SELF segment is encrypted; this loader does not attempt retail SELF decryption"};
+        }
+        if (compression != 1U && compression != 2U) {
+            throw ParseFailure{LoadError::CompressedSelfUnsupported,
+                               "SELF segment uses an unknown compression mode"};
+        }
+        if (payload_offset < self_header_length ||
+            !range_valid(payload_offset, payload_length, static_cast<std::size_t>(self_file_size_bound))) {
+            throw ParseFailure{LoadError::InvalidSelfHeader, "SELF segment payload offset/length is outside the declared file"};
+        }
+    } else if (!range_valid(payload_offset, payload_length, file.size())) {
+        throw ParseFailure{LoadError::InvalidLoadSegment, "ELF segment payload extends beyond the input file"};
+    }
+
+    const auto payload = file.subspan(static_cast<std::size_t>(payload_offset),
+                                      static_cast<std::size_t>(payload_length));
+    if (!is_self) {
+        return std::vector<std::uint8_t>(payload.begin(), payload.end());
+    }
+    if (compression == 2U) {
+        if ((payload_length & 3U) != 0U) {
+            throw ParseFailure{LoadError::InvalidSelfHeader,
+                               "Compressed SELF segment storage length is not four-byte aligned"};
+        }
+        return inflate_exact(payload, expected_size);
+    }
+
+    if ((payload_length & 3U) != 0U ||
+        payload_length < expected_size || payload_length - expected_size > 3U ||
+        !zero_bytes(payload.subspan(expected_size))) {
+        throw ParseFailure{LoadError::InvalidSelfHeader,
+                           "Uncompressed SELF segment length does not match p_filesz or has invalid alignment padding"};
+    }
+    return std::vector<std::uint8_t>(payload.begin(),
+                                     payload.begin() + static_cast<std::ptrdiff_t>(expected_size));
+}
+
+[[nodiscard]] std::uint32_t read_segment_u32(const ProgramSegment& segment, std::uint32_t offset) {
+    if (static_cast<std::uint64_t>(offset) + 4U > segment.contents.size())
+        throw ParseFailure{LoadError::RelocationsUnsupported, "Relocation target reads beyond its PT_LOAD segment"};
+    return read_u32(std::span<const std::uint8_t>(segment.contents.data(), segment.contents.size()), offset);
+}
+
+void write_segment_u16(ProgramSegment& segment, std::uint32_t offset, std::uint16_t value) {
+    if (static_cast<std::uint64_t>(offset) + 2U > segment.contents.size())
+        throw ParseFailure{LoadError::RelocationsUnsupported, "16-bit relocation target exceeds its PT_LOAD segment"};
+    segment.contents[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+    segment.contents[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+}
+
+void write_segment_u32(ProgramSegment& segment, std::uint32_t offset, std::uint32_t value) {
+    if (static_cast<std::uint64_t>(offset) + 4U > segment.contents.size())
+        throw ParseFailure{LoadError::RelocationsUnsupported, "32-bit relocation target exceeds its PT_LOAD segment"};
+    for (unsigned i = 0U; i < 4U; ++i)
+        segment.contents[offset + i] = static_cast<std::uint8_t>((value >> (i * 8U)) & 0xFFU);
+}
+
+void apply_one_relocation(std::vector<ProgramSegment>& segments, std::uint8_t code,
+                          std::uint8_t symbol_segment, std::uint8_t data_segment,
+                          std::uint32_t offset, std::uint32_t addend) {
+    if (data_segment >= segments.size() || symbol_segment >= segments.size()) {
+        throw ParseFailure{LoadError::RelocationsUnsupported,
+                           "SCE relocation references a PT_LOAD segment index that does not exist"};
+    }
+    ProgramSegment& destination = segments[data_segment];
+    const ProgramSegment& symbol = segments[symbol_segment];
+    if (code == 0U || code == 40U) return; // R_ARM_NONE / R_ARM_V4BX
+    if (static_cast<std::uint64_t>(offset) + 4U > destination.memory_size) {
+        throw ParseFailure{LoadError::RelocationsUnsupported,
+                           "SCE relocation offset and patch width exceed the selected PT_LOAD memory range"};
+    }
+    const std::uint32_t required_alignment =
+        (code == 10U || code == 47U || code == 48U) ? 2U : 4U;
+    if ((offset & (required_alignment - 1U)) != 0U) {
+        throw ParseFailure{LoadError::RelocationsUnsupported,
+                           "SCE relocation offset is not aligned for its ARM/Thumb patch encoding"};
+    }
+    if (addend > symbol.memory_size) {
+        throw ParseFailure{LoadError::RelocationsUnsupported,
+                           "SCE relocation addend points outside the selected symbol segment"};
+    }
+
+    const std::uint64_t symbol_address_64 =
+        static_cast<std::uint64_t>(symbol.virtual_address) + addend;
+    const std::uint64_t place_64 =
+        static_cast<std::uint64_t>(destination.virtual_address) + offset;
+    if (symbol_address_64 > std::numeric_limits<std::uint32_t>::max() ||
+        place_64 > std::numeric_limits<std::uint32_t>::max()) {
+        throw ParseFailure{LoadError::RelocationsUnsupported, "SCE relocation address overflows 32-bit guest memory"};
+    }
+    const std::int64_t symbol_address = static_cast<std::int64_t>(symbol_address_64);
+    const std::int64_t place = static_cast<std::int64_t>(place_64);
+    const std::int64_t relative_value = symbol_address - place;
+    const auto fail_opcode = []() -> void {
+        throw ParseFailure{LoadError::RelocationsUnsupported,
+                           "SCE relocation opcode does not match its declared ARM/Thumb relocation type"};
+    };
+
+    switch (code) {
+    case 2U: // R_ARM_ABS32
+    case 38U: // R_ARM_TARGET1
+        write_segment_u32(destination, offset, static_cast<std::uint32_t>(symbol_address));
+        return;
+    case 3U: // R_ARM_REL32
+    case 41U: // R_ARM_TARGET2
+        if (relative_value < std::numeric_limits<std::int32_t>::min() ||
+            relative_value > std::numeric_limits<std::int32_t>::max())
+            throw ParseFailure{LoadError::RelocationsUnsupported, "R_ARM_REL32 result is out of range"};
+        write_segment_u32(destination, offset, static_cast<std::uint32_t>(relative_value));
+        return;
+    case 42U: { // R_ARM_PREL31
+        if (relative_value < -(std::int64_t{1} << 30U) ||
+            relative_value > ((std::int64_t{1} << 30U) - 1))
+            throw ParseFailure{LoadError::RelocationsUnsupported, "R_ARM_PREL31 result is out of range"};
+        const std::uint32_t original = read_segment_u32(destination, offset);
+        write_segment_u32(destination, offset, (original & 0x80000000U) |
+            (static_cast<std::uint32_t>(relative_value) & 0x7FFFFFFFU));
+        return;
+    }
+    case 28U: // R_ARM_CALL
+    case 29U: { // R_ARM_JUMP24
+        const std::uint32_t instruction = read_segment_u32(destination, offset);
+        if ((instruction & 0x0E000000U) != 0x0A000000U ||
+            (instruction >> 28U) == 0x0FU) fail_opcode();
+        const bool link_instruction = (instruction & 0x01000000U) != 0U;
+        if ((code == 28U) != link_instruction) fail_opcode();
+        if ((symbol_address & 1LL) != 0LL) {
+            throw ParseFailure{LoadError::RelocationsUnsupported,
+                               "ARM branch relocation to a Thumb target requires BLX interworking, which is not implemented"};
+        }
+        const std::int64_t displacement = symbol_address - (place + 8);
+        if ((displacement & 3LL) != 0LL ||
+            displacement < -(std::int64_t{1} << 25U) ||
+            displacement >= (std::int64_t{1} << 25U))
+            throw ParseFailure{LoadError::RelocationsUnsupported,
+                               "ARM branch relocation is misaligned or outside its signed 26-bit range"};
+        write_segment_u32(destination, offset, (instruction & 0xFF000000U) |
+            (static_cast<std::uint32_t>(displacement >> 2U) & 0x00FFFFFFU));
+        return;
+    }
+    case 10U: { // R_ARM_THM_CALL (Thumb-2 BL)
+        if ((symbol_address & 1LL) == 0LL) {
+            throw ParseFailure{LoadError::RelocationsUnsupported,
+                               "Thumb BL relocation to an ARM target requires BLX interworking, which is not implemented"};
+        }
+        const std::int64_t thumb_target = symbol_address & ~std::int64_t{1};
+        const std::uint16_t first = static_cast<std::uint16_t>(destination.contents[offset]) |
+            static_cast<std::uint16_t>(destination.contents[offset + 1U] << 8U);
+        const std::uint16_t second = static_cast<std::uint16_t>(destination.contents[offset + 2U]) |
+            static_cast<std::uint16_t>(destination.contents[offset + 3U] << 8U);
+        if ((first & 0xF800U) != 0xF000U || (second & 0xD000U) != 0xD000U) fail_opcode();
+        const std::int64_t displacement = thumb_target - (place + 4);
+        if ((displacement & 1LL) != 0LL ||
+            displacement < -(std::int64_t{1} << 24U) ||
+            displacement >= (std::int64_t{1} << 24U))
+            throw ParseFailure{LoadError::RelocationsUnsupported,
+                               "Thumb BL relocation is misaligned or outside its signed 25-bit range"};
+        const std::uint32_t imm25 = static_cast<std::uint32_t>(displacement) & 0x01FFFFFFU;
+        const std::uint32_t s = (imm25 >> 24U) & 1U;
+        const std::uint32_t i1 = (imm25 >> 23U) & 1U;
+        const std::uint32_t i2 = (imm25 >> 22U) & 1U;
+        const std::uint32_t j1 = (~(i1 ^ s)) & 1U;
+        const std::uint32_t j2 = (~(i2 ^ s)) & 1U;
+        const std::uint16_t new_first = static_cast<std::uint16_t>(
+            (first & 0xF800U) | (s << 10U) | ((imm25 >> 12U) & 0x03FFU));
+        const std::uint16_t new_second = static_cast<std::uint16_t>(
+            (second & 0xD000U) | (j1 << 13U) | (j2 << 11U) | ((imm25 >> 1U) & 0x07FFU));
+        write_segment_u16(destination, offset, new_first);
+        write_segment_u16(destination, offset + 2U, new_second);
+        return;
+    }
+    case 43U: // R_ARM_MOVW_ABS_NC
+    case 44U: { // R_ARM_MOVT_ABS
+        const std::uint32_t instruction = read_segment_u32(destination, offset);
+        const std::uint32_t opcode = instruction & 0x0FF00000U;
+        if ((code == 43U && opcode != 0x03000000U) ||
+            (code == 44U && opcode != 0x03400000U)) fail_opcode();
+        const std::uint32_t value = static_cast<std::uint32_t>(symbol_address);
+        const std::uint16_t immediate = static_cast<std::uint16_t>(
+            code == 43U ? value & 0xFFFFU : value >> 16U);
+        const std::uint32_t patched = (instruction & 0xFFF0F000U) |
+            (static_cast<std::uint32_t>(immediate >> 12U) << 16U) |
+            (static_cast<std::uint32_t>(immediate) & 0x0FFFU);
+        write_segment_u32(destination, offset, patched);
+        return;
+    }
+    case 47U: // R_ARM_THM_MOVW_ABS_NC
+    case 48U: { // R_ARM_THM_MOVT_ABS
+        const std::uint16_t first = static_cast<std::uint16_t>(destination.contents[offset]) |
+            static_cast<std::uint16_t>(destination.contents[offset + 1U] << 8U);
+        const std::uint16_t second = static_cast<std::uint16_t>(destination.contents[offset + 2U]) |
+            static_cast<std::uint16_t>(destination.contents[offset + 3U] << 8U);
+        const std::uint16_t expected_opcode = code == 47U ? 0xF240U : 0xF2C0U;
+        if ((first & 0xFBF0U) != expected_opcode || (second & 0x8000U) != 0U) fail_opcode();
+        const std::uint32_t value = static_cast<std::uint32_t>(symbol_address);
+        const std::uint16_t immediate = static_cast<std::uint16_t>(
+            code == 47U ? value & 0xFFFFU : value >> 16U);
+        const std::uint16_t new_first = static_cast<std::uint16_t>(
+            (first & 0xFBF0U) | ((immediate >> 12U) & 0x000FU) |
+            (((immediate >> 11U) & 1U) << 10U));
+        const std::uint16_t new_second = static_cast<std::uint16_t>(
+            (second & 0x8F00U) | (((immediate >> 8U) & 0x7U) << 12U) |
+            (immediate & 0x00FFU));
+        write_segment_u16(destination, offset, new_first);
+        write_segment_u16(destination, offset + 2U, new_second);
+        return;
+    }
+    default:
+        throw ParseFailure{LoadError::RelocationsUnsupported,
+                           "SCE relocation uses an ARM relocation code not supported by this loader"};
+    }
+}
+
+void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segments,
+                           std::vector<ProgramSegment>& load_segments,
+                           std::size_t maximum_records) {
+    std::size_t record_count = 0U;
+    for (const RelocationPayload& payload : relocation_segments) {
+        std::size_t cursor = 0U;
+        while (cursor < payload.contents.size()) {
+            if (++record_count > maximum_records)
+                throw ParseFailure{LoadError::ImageTooLarge, "SCE relocation table exceeds the configured record limit"};
+            const std::span<const std::uint8_t> bytes(payload.contents.data(), payload.contents.size());
+            if (payload.contents.size() - cursor < 4U)
+                throw ParseFailure{LoadError::RelocationsUnsupported, "SCE relocation table ends inside a record header"};
+            const std::uint32_t first = read_u32(bytes, cursor);
+            const std::uint8_t format = static_cast<std::uint8_t>(first & 0x0FU);
+            const std::uint8_t symbol_segment = static_cast<std::uint8_t>((first >> 4U) & 0x0FU);
+            const std::uint8_t code = static_cast<std::uint8_t>((first >> 8U) & 0xFFU);
+            const std::uint8_t data_segment = static_cast<std::uint8_t>((first >> 16U) & 0x0FU);
+            std::uint32_t offset = 0U;
+            std::uint32_t addend = 0U;
+            std::size_t record_size = 0U;
+
+            if (format == 1U) {
+                record_size = 8U;
+                if (payload.contents.size() - cursor < record_size)
+                    throw ParseFailure{LoadError::RelocationsUnsupported, "SCE short relocation record is truncated"};
+                const std::uint32_t second = read_u32(bytes, cursor + 4U);
+                offset = (((second & 0x000FFFFFU) << 12U) |
+                          ((first >> 20U) & 0x00000FFFU));
+                addend = (second >> 20U) & 0x00000FFFU;
+            } else if (format == 0U) {
+                record_size = 12U;
+                if (payload.contents.size() - cursor < record_size)
+                    throw ParseFailure{LoadError::RelocationsUnsupported, "SCE long relocation record is truncated"};
+                const std::uint8_t code2 = static_cast<std::uint8_t>((first >> 20U) & 0xFFU);
+                const std::uint8_t distance2 = static_cast<std::uint8_t>((first >> 28U) & 0x0FU);
+                if (code2 != 0U || distance2 != 0U)
+                    throw ParseFailure{LoadError::RelocationsUnsupported,
+                                       "SCE long relocation requests a second patch; dual-patch records are rejected until separately verified"};
+                addend = read_u32(bytes, cursor + 4U);
+                offset = read_u32(bytes, cursor + 8U);
+            } else {
+                throw ParseFailure{LoadError::RelocationsUnsupported, "SCE relocation record has an unknown format nibble"};
+            }
+            apply_one_relocation(load_segments, code, symbol_segment, data_segment, offset, addend);
+            cursor += record_size;
+        }
+    }
 }
 
 [[nodiscard]] ParsedImage parse_image(std::span<const std::uint8_t> file,
@@ -184,12 +523,20 @@ struct ParsedImage {
         throw ParseFailure{LoadError::InvalidProgramHeaderTable, "ELF program-header size/count is unsupported"};
     }
 
-    if (elf_type == kEtSceRelExec || elf_type == kEtDyn) {
-        throw ParseFailure{LoadError::RelocationsUnsupported,
-                           "Relocatable ELF requires SCE relocation processing, which is a later loader feature"};
+    const bool relocatable = elf_type == kEtSceRelExec;
+    if (elf_type == kEtDyn) {
+        throw ParseFailure{LoadError::UnsupportedElfType,
+                           "ET_DYN is not a Vita SCE relocatable executable; only ET_SCE_RELEXEC is handled here"};
     }
-    if (elf_type != kEtExec && elf_type != kEtSceExec) {
-        throw ParseFailure{LoadError::UnsupportedElfType, "Only ET_EXEC and ET_SCE_EXEC images can be placed without relocations"};
+    if (elf_type != kEtExec && elf_type != kEtSceExec && !relocatable) {
+        throw ParseFailure{LoadError::UnsupportedElfType,
+                           "Only ET_EXEC, ET_SCE_EXEC and ET_SCE_RELEXEC images are accepted"};
+    }
+    if (relocatable &&
+        (program_count > 8U || (config.relocatable_base & kPageMask) != 0U ||
+         config.relocatable_base == 0U)) {
+        throw ParseFailure{LoadError::InvalidConfiguration,
+                           "ET_SCE_RELEXEC requires at most eight program headers and a non-zero page-aligned relocation base"};
     }
 
     const std::uint64_t phdr_offset = is_self ? program_header_offset_override
@@ -221,18 +568,60 @@ struct ParsedImage {
     parsed.format = is_self ? ExecutableFormat::VitaSelf : ExecutableFormat::Elf32;
     parsed.elf_type = elf_type;
     parsed.entry = entry;
+    parsed.relocatable = relocatable;
     parsed.load_segments.reserve(std::min<std::uint16_t>(program_count, config.maximum_load_segments));
+
+    std::vector<RelocationPayload> relocation_segments;
+    relocation_segments.reserve(3U);
+    std::uint64_t total_segment_memory = 0U;
+    std::size_t load_header_count = 0U;
+    std::size_t relocation_header_count = 0U;
 
     for (std::uint16_t i = 0U; i < program_count; ++i) {
         const std::size_t ph = static_cast<std::size_t>(phdr_offset +
             static_cast<std::uint64_t>(i) * kElf32ProgramHeaderSize);
         const std::uint32_t p_type = read_u32(file, ph);
+        const std::uint32_t p_offset = read_u32(file, ph + 0x04U);
+        const std::uint32_t p_vaddr = read_u32(file, ph + 0x08U);
+        const std::uint32_t p_filesz = read_u32(file, ph + 0x10U);
+
+        if (p_type == kPtSceRela) {
+            if (!relocatable) {
+                if (p_filesz != 0U) {
+                    throw ParseFailure{LoadError::RelocationsUnsupported,
+                                       "PT_SCE_RELA is only valid for ET_SCE_RELEXEC in this loader"};
+                }
+                continue;
+            }
+            if (++relocation_header_count > 3U) {
+                throw ParseFailure{LoadError::InvalidProgramHeaderTable,
+                                   "Vita ET_SCE_RELEXEC supports at most three PT_SCE_RELA segments"};
+            }
+            if (p_filesz == 0U) continue;
+            if (p_filesz > config.maximum_file_size)
+                throw ParseFailure{LoadError::ImageTooLarge, "PT_SCE_RELA exceeds the configured file-size limit"};
+            RelocationPayload payload;
+            payload.contents = extract_segment_payload(file, is_self, segment_info_offset, i,
+                p_offset, p_filesz, self_file_size_bound, self_header_length);
+            relocation_segments.push_back(std::move(payload));
+            continue;
+        }
         if (p_type != kPtLoad) continue;
+        ++load_header_count;
+        if (relocatable && load_header_count > 3U) {
+            throw ParseFailure{LoadError::InvalidProgramHeaderTable,
+                               "Vita ET_SCE_RELEXEC supports at most three PT_LOAD segments"};
+        }
 
         ProgramSegment segment;
-        const std::uint32_t p_offset = read_u32(file, ph + 0x04U);
-        segment.virtual_address = read_u32(file, ph + 0x08U);
-        segment.file_size = read_u32(file, ph + 0x10U);
+        const std::uint64_t relocated_vaddr = relocatable
+            ? static_cast<std::uint64_t>(config.relocatable_base) + p_vaddr
+            : p_vaddr;
+        if (relocated_vaddr > std::numeric_limits<std::uint32_t>::max())
+            throw ParseFailure{LoadError::InvalidLoadSegment,
+                               "Relocatable PT_LOAD virtual address exceeds the 32-bit process address space"};
+        segment.virtual_address = static_cast<std::uint32_t>(relocated_vaddr);
+        segment.file_size = p_filesz;
         segment.memory_size = read_u32(file, ph + 0x14U);
         segment.flags = read_u32(file, ph + 0x18U);
         segment.alignment = read_u32(file, ph + 0x1CU);
@@ -240,15 +629,22 @@ struct ParsedImage {
         if (segment.memory_size == 0U) {
             if (segment.file_size != 0U)
                 throw ParseFailure{LoadError::InvalidLoadSegment, "PT_LOAD has file data but zero memory size"};
+            if (relocatable) {
+                throw ParseFailure{LoadError::InvalidLoadSegment,
+                                   "ET_SCE_RELEXEC cannot contain an empty PT_LOAD because relocation segment indices must remain stable"};
+            }
             continue;
         }
         if (segment.file_size > segment.memory_size ||
+            segment.memory_size > config.maximum_mapped_size ||
             (segment.flags & (kPfRead | kPfWrite | kPfExecute)) == 0U ||
             (segment.flags & ~(kPfRead | kPfWrite | kPfExecute)) != 0U) {
-            throw ParseFailure{LoadError::InvalidLoadSegment, "PT_LOAD size or permission flags are invalid"};
+            throw ParseFailure{LoadError::InvalidLoadSegment,
+                               "PT_LOAD sizes, configured memory budget or permission flags are invalid"};
         }
 
-        const std::uint64_t virtual_end = static_cast<std::uint64_t>(segment.virtual_address) + segment.memory_size;
+        const std::uint64_t virtual_end =
+            static_cast<std::uint64_t>(segment.virtual_address) + segment.memory_size;
         if (virtual_end > kAddressSpaceEnd)
             throw ParseFailure{LoadError::InvalidLoadSegment, "PT_LOAD virtual range overflows 32-bit address space"};
 
@@ -262,48 +658,73 @@ struct ParsedImage {
         if ((segment.virtual_address & kPageMask) != (p_offset & kPageMask))
             throw ParseFailure{LoadError::InvalidLoadSegment, "PT_LOAD virtual/file page offsets are incongruent"};
 
-        std::uint64_t payload_offset = p_offset;
-        if (is_self) {
-            const std::size_t si = static_cast<std::size_t>(segment_info_offset +
-                static_cast<std::uint64_t>(i) * kSelfSegmentInfoSize);
-            payload_offset = read_u64(file, si + 0x00U);
-            const std::uint64_t payload_length = read_u64(file, si + 0x08U);
-            const std::uint64_t compression = read_u64(file, si + 0x10U);
-            const std::uint64_t encryption = read_u64(file, si + 0x18U);
-
-            if (encryption != 2U)
-                throw ParseFailure{LoadError::EncryptedSelfUnsupported,
-                                   "SELF segment is encrypted; this stage will not attempt retail SELF decryption"};
-            if (compression != 1U)
-                throw ParseFailure{LoadError::CompressedSelfUnsupported,
-                                   "SELF segment is compressed or uses an unknown compression mode"};
-            if (payload_length < segment.file_size ||
-                !range_valid(payload_offset, payload_length, static_cast<std::size_t>(self_file_size_bound)) ||
-                payload_offset < self_header_length) {
-                throw ParseFailure{LoadError::InvalidSelfHeader, "SELF segment payload offset/length is invalid"};
-            }
-        } else if (!range_valid(payload_offset, segment.file_size, file.size())) {
-            throw ParseFailure{LoadError::InvalidLoadSegment, "PT_LOAD file range extends beyond the ELF file"};
+        total_segment_memory += segment.memory_size;
+        if (total_segment_memory > config.maximum_mapped_size) {
+            throw ParseFailure{LoadError::ImageTooLarge,
+                               "Aggregate PT_LOAD memory size exceeds the configured image budget"};
         }
-        segment.file_offset = payload_offset;
-        parsed.load_segments.push_back(segment);
+        segment.contents.assign(segment.memory_size, 0U);
+        const std::vector<std::uint8_t> payload = extract_segment_payload(
+            file, is_self, segment_info_offset, i, p_offset, segment.file_size,
+            self_file_size_bound, self_header_length);
+        std::copy(payload.begin(), payload.end(), segment.contents.begin());
+        parsed.load_segments.push_back(std::move(segment));
         if (parsed.load_segments.size() > config.maximum_load_segments)
-            throw ParseFailure{LoadError::InvalidLoadSegment, "ELF has more PT_LOAD segments than the configured limit"};
+            throw ParseFailure{LoadError::InvalidLoadSegment,
+                               "ELF has more PT_LOAD segments than the configured limit"};
     }
 
     if (parsed.load_segments.empty())
         throw ParseFailure{LoadError::NoLoadableSegments, "ELF contains no non-empty PT_LOAD segments"};
 
-    std::sort(parsed.load_segments.begin(), parsed.load_segments.end(),
-              [](const ProgramSegment& lhs, const ProgramSegment& rhs) {
-                  return lhs.virtual_address < rhs.virtual_address;
-              });
+    if (relocatable) {
+        if (parsed.load_segments.size() > 3U || relocation_segments.empty())
+            throw ParseFailure{LoadError::InvalidProgramHeaderTable,
+                               "ET_SCE_RELEXEC requires one to three PT_LOAD segments and at least one PT_SCE_RELA table"};
+        apply_sce_relocations(relocation_segments, parsed.load_segments,
+                              config.maximum_relocation_records);
+
+        // For ET_SCE_RELEXEC, e_entry identifies sce_module_info: high two bits select
+        // the PT_LOAD ordinal and low 30 bits select its offset. module_start then
+        // supplies the real process entry in the same segment-index/offset encoding.
+        const std::uint32_t module_segment_index = entry >> 30U;
+        const std::uint32_t module_info_offset = entry & 0x3FFFFFFFU;
+        if (module_segment_index >= parsed.load_segments.size())
+            throw ParseFailure{LoadError::InvalidElfHeader, "e_entry selects a missing module-info PT_LOAD segment"};
+        const ProgramSegment& module_segment = parsed.load_segments[module_segment_index];
+        constexpr std::uint32_t kModuleInfoSize = 0x5CU;
+        constexpr std::uint32_t kModuleStartOffset = 0x44U;
+        if (static_cast<std::uint64_t>(module_info_offset) + kModuleInfoSize > module_segment.memory_size ||
+            static_cast<std::uint64_t>(module_info_offset) + kModuleStartOffset + 4U > module_segment.contents.size()) {
+            throw ParseFailure{LoadError::InvalidElfHeader, "sce_module_info record is truncated or outside its PT_LOAD segment"};
+        }
+        const std::uint32_t module_start =
+            read_u32(std::span<const std::uint8_t>(module_segment.contents.data(), module_segment.contents.size()),
+                     module_info_offset + kModuleStartOffset);
+        if (module_start == 0U)
+            throw ParseFailure{LoadError::EntryPointNotExecutable, "sce_module_info.module_start is zero"};
+        const std::uint32_t start_segment_index = module_start >> 30U;
+        const std::uint32_t start_offset = module_start & 0x3FFFFFFFU;
+        if (start_segment_index >= parsed.load_segments.size())
+            throw ParseFailure{LoadError::EntryPointNotExecutable, "module_start selects a missing PT_LOAD segment"};
+        const ProgramSegment& start_segment = parsed.load_segments[start_segment_index];
+        if (start_offset >= start_segment.memory_size)
+            throw ParseFailure{LoadError::EntryPointNotExecutable, "module_start offset lies outside its PT_LOAD segment"};
+        const std::uint64_t resolved_entry =
+            static_cast<std::uint64_t>(start_segment.virtual_address) + start_offset;
+        if (resolved_entry > std::numeric_limits<std::uint32_t>::max())
+            throw ParseFailure{LoadError::EntryPointNotExecutable, "Resolved module_start overflows the guest address space"};
+        parsed.entry = static_cast<std::uint32_t>(resolved_entry);
+    }
+
+    if ((parsed.entry & 1U) == 0U && (parsed.entry & 3U) != 0U)
+        throw ParseFailure{LoadError::InvalidElfHeader, "ARM-state ELF entry point is not word-aligned"};
 
     std::uint64_t total_mapped = 0U;
     std::uint64_t previous_page_end = 0U;
     bool have_previous_page = false;
     bool entry_is_executable = false;
-    const std::uint32_t entry_address = entry & ~1U;
+    const std::uint32_t entry_address = parsed.entry & ~1U;
 
     for (const ProgramSegment& segment : parsed.load_segments) {
         const std::uint64_t page_base = static_cast<std::uint64_t>(segment.virtual_address) & ~static_cast<std::uint64_t>(kPageMask);
@@ -329,6 +750,11 @@ struct ParsedImage {
 
     if (!entry_is_executable)
         throw ParseFailure{LoadError::EntryPointNotExecutable, "ELF entry point is not inside an executable PT_LOAD segment"};
+
+    std::sort(parsed.load_segments.begin(), parsed.load_segments.end(),
+              [](const ProgramSegment& lhs, const ProgramSegment& rhs) {
+                  return lhs.virtual_address < rhs.virtual_address;
+              });
 
     return parsed;
 }
@@ -384,6 +810,7 @@ LoadResult VitaExecutableLoader::load(std::span<const std::uint8_t> file) {
         (config_.physical_pool_size & kPageMask) != 0U ||
         config_.maximum_file_size == 0U || config_.maximum_mapped_size == 0U ||
         config_.maximum_program_headers == 0U || config_.maximum_load_segments == 0U ||
+        config_.maximum_relocation_records == 0U ||
         static_cast<std::uint64_t>(config_.physical_pool_base) + config_.physical_pool_size > kAddressSpaceEnd) {
         return failure(LoadError::InvalidConfiguration, "Physical pool and loader limits must be non-zero, page-aligned and fit the 32-bit physical address space");
     }
@@ -439,12 +866,15 @@ LoadResult VitaExecutableLoader::load(std::span<const std::uint8_t> file) {
             };
             loaded_segments.push_back(info);
 
-            // add_region zero-initializes the whole physical pool; copying only p_filesz
-            // deliberately leaves the ELF p_memsz - p_filesz BSS tail zero-filled.
+            // Copy the fully materialized segment image after relocation. contents includes
+            // the zero-initialized BSS tail, so relocations into BSS are also preserved.
             const std::uint32_t destination = physical_base + in_page_offset;
-            for (std::uint32_t byte = 0U; byte < segment.file_size; ++byte)
-                physical_memory_.write8(destination + byte,
-                    file[static_cast<std::size_t>(segment.file_offset) + byte]);
+            if (segment.contents.size() != segment.memory_size) {
+                throw ParseFailure{LoadError::InvalidLoadSegment,
+                                   "Materialized PT_LOAD contents do not match p_memsz"};
+            }
+            for (std::uint32_t byte = 0U; byte < segment.memory_size; ++byte)
+                physical_memory_.write8(destination + byte, segment.contents[byte]);
 
             physical_cursor += mapped_size_64;
         }
