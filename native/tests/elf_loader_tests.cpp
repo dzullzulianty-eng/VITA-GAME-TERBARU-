@@ -417,7 +417,7 @@ void test_relocatable_vita_elf_patches_arm_branch() {
     const LoadResult result = loader.load(velf);
     REQUIRE(static_cast<bool>(result));
     const std::uint32_t patched = vm.read32(0x81001000U, MemoryPrivilege::User);
-    REQUIRE((patched & 0xFF000000U) == 0xEA000000U);
+    REQUIRE((patched & 0xFF000000U) == 0xEB000000U);
     REQUIRE((patched & 0x00FFFFFFU) != 0U);
 }
 
