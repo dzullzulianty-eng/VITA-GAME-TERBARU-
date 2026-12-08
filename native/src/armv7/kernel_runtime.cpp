@@ -104,10 +104,16 @@ std::optional<KernelProcessInfo> KernelProcessTable::find(std::uint32_t id)const
 // Cooperative ARM thread manager. One host CPU context is retained per guest thread.
 KernelThreadManager::KernelThreadManager(VirtualMemory& m,const SceHleRegistry& h):memory_(m),hle_registry_(h){}
 KernelThreadResult KernelThreadManager::create(std::uint32_t pid,std::string name,std::uint32_t entry,std::uint32_t stack,std::uint32_t stack_size,std::uint8_t priority){
- if(!pid||name.empty()||stack_size<0x100U||(stack&7U)||static_cast<std::uint64_t>(stack)+stack_size>kEnd32)
+ if(!pid||name.empty()||stack_size<0x100U||(stack&7U)||static_cast<std::uint64_t>(stack)+stack_size>std::numeric_limits<std::uint32_t>::max())
   return {KernelRuntimeError::InvalidArgument,"Invalid thread name, process or stack range",0};
  const auto start=entry&~1U;
- try{(void)memory_.translate(start,MemoryAccess::Execute,MemoryPrivilege::User);
+ try{
+  const std::size_t entry_width=(entry&1U)?2U:4U;
+  for(std::size_t byte=0;byte<entry_width;++byte){
+   const std::uint64_t address=static_cast<std::uint64_t>(start)+byte;
+   if(address>std::numeric_limits<std::uint32_t>::max())throw std::out_of_range("Thread entry instruction wraps guest address space");
+   (void)memory_.translate(static_cast<std::uint32_t>(address),MemoryAccess::Execute,MemoryPrivilege::User);
+  }
   (void)memory_.translate(stack,MemoryAccess::Write,MemoryPrivilege::User);
   (void)memory_.translate(stack+stack_size-1U,MemoryAccess::Write,MemoryPrivilege::User);
  }catch(const std::exception& e){return {KernelRuntimeError::PermissionFailure,e.what(),0};}
@@ -167,6 +173,13 @@ KernelSchedulerResult KernelThreadManager::run_round_robin(std::size_t budget){
 std::optional<KernelThreadInfo> KernelThreadManager::find(std::uint32_t id)const{
  auto i=threads_.find(id);return i==threads_.end()?std::nullopt:std::optional<KernelThreadInfo>{i->second.info};
 }
+std::optional<std::uint32_t> KernelThreadManager::guest_register(std::uint32_t id,unsigned index)const{
+ auto i=threads_.find(id);if(i==threads_.end()||index>15U)return std::nullopt;
+ return i->second.cpu->register_value(index);
+}
+std::optional<std::uint32_t> KernelThreadManager::guest_pc(std::uint32_t id)const{
+ auto i=threads_.find(id);return i==threads_.end()?std::nullopt:std::optional<std::uint32_t>{i->second.cpu->pc()};
+}
 
 // Immediate, non-blocking mutex/semaphore/event-flag operations.
 std::uint32_t KernelSyncManager::create(Object o){if(!next_id_)throw std::overflow_error("Sync object IDs exhausted");auto id=next_id_++;objects_.emplace(id,o);return id;}
@@ -200,7 +213,7 @@ KernelSyncResult KernelSyncManager::set_event_flag(std::uint32_t h,std::uint32_t
 }
 KernelSyncResult KernelSyncManager::clear_event_flag(std::uint32_t h,std::uint32_t mask){
  auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::EventFlag)return {KernelSyncStatus::InvalidHandle,h,0};
- i->second.bits&=mask;return {KernelSyncStatus::Released,h,i->second.bits};
+ i->second.bits&=~mask;return {KernelSyncStatus::Released,h,i->second.bits};
 }
 KernelSyncResult KernelSyncManager::try_wait_event_flag(std::uint32_t h,std::uint32_t mask,bool all,bool clear){
  auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::EventFlag||!mask)return {KernelSyncStatus::InvalidHandle,h,0};
