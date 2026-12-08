@@ -103,10 +103,14 @@ ImportPatchResult SceImportPatcher::apply(VirtualMemory& memory,const ModuleReso
     const bool thumb=(b.target&1U)!=0U;const auto target=b.target&~1U;
     if((!thumb&&(target&3U))||(thumb&&(target&1U)))return fail(ImportPatchError::InvalidTargetAddress,"Function target alignment is invalid");
     const std::size_t insn_size=thumb?2U:4U;
-    for(std::size_t i=0;i<insn_size;++i){
-     const std::uint64_t a64=static_cast<std::uint64_t>(target)+i;
-     if(a64>std::numeric_limits<std::uint32_t>::max())return fail(ImportPatchError::InvalidTargetAddress,"Target instruction wraps guest address space");
-     (void)memory.translate(static_cast<std::uint32_t>(a64),MemoryAccess::Execute,MemoryPrivilege::User);
+    try{
+     for(std::size_t i=0;i<insn_size;++i){
+      const std::uint64_t a64=static_cast<std::uint64_t>(target)+i;
+      if(a64>std::numeric_limits<std::uint32_t>::max())return fail(ImportPatchError::InvalidTargetAddress,"Target instruction wraps guest address space");
+      (void)memory.translate(static_cast<std::uint32_t>(a64),MemoryAccess::Execute,MemoryPrivilege::User);
+     }
+    }catch(const std::exception& e){
+     return fail(ImportPatchError::InvalidTargetAddress,std::string("Target code is not user executable: ")+e.what());
     }
     append32(w.after,movw(static_cast<std::uint16_t>(b.target)));
     append32(w.after,movt(static_cast<std::uint16_t>(b.target>>16U)));
