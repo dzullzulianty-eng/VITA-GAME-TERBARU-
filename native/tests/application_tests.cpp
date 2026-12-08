@@ -37,12 +37,24 @@ void duplicate_and_traversal(){auto e=base();e.push_back({"TITLE","other"});CHEC
 void discover_directory(){const auto stamp=std::chrono::steady_clock::now().time_since_epoch().count();const auto root=std::filesystem::temp_directory_path()/("vitabru-app-"+std::to_string(stamp));std::filesystem::create_directories(root/"sce_sys");write_file(root/"sce_sys"/"param.sfo",sfo(base()));write_file(root/"eboot.bin",{0x7F,'E','L','F'});auto r=VitaApplicationDiscovery::discover(root);CHECK(r);CHECK(r.application.title_id=="VBRU00001");CHECK(r.application.executable_path.filename()=="eboot.bin");CHECK(r.application.executable_size==4U);std::filesystem::remove_all(root);}
 void reject_escape_before_filesystem_probe(){const auto stamp=std::chrono::steady_clock::now().time_since_epoch().count();const auto root=std::filesystem::temp_directory_path()/("vitabru-app-bad-"+std::to_string(stamp));std::filesystem::create_directories(root/"sce_sys");auto e=base();e.push_back({"BOOT_FILE","../outside.elf"});write_file(root/"sce_sys"/"param.sfo",sfo(e));CHECK(VitaApplicationDiscovery::discover(root).error==ApplicationError::InvalidBootPath);std::filesystem::remove_all(root);}
 }
-int main(){const std::vector<std::pair<const char*,void(*)()>>tests{
- {"valid PARAM.SFO",valid_metadata},{"BOOT_FILE and TITLE_ID",declared_boot_and_bad_title},
- {"truncated PSF",truncated_header_and_table},{"duplicate key/path traversal",duplicate_and_traversal},
- {"extracted application discovery",discover_directory},{"filesystem escape rejected",reject_escape_before_filesystem_probe}};
- unsigned passed=0;for(const auto&[name,test]:tests){try{test();++passed;std::cout<<"[PASS] "<<name<<'
-';}catch(const std::exception&e){std::cerr<<"[FAIL] "<<name<<": "<<e.what()<<'
-';return 1;}}
- std::cout<<passed<<"/"<<tests.size()<<" tests passed
-";return 0;}
+int main(){
+ const std::vector<std::pair<const char*,void(*)()>> tests{
+  {"valid PARAM.SFO",valid_metadata},
+  {"BOOT_FILE and TITLE_ID",declared_boot_and_bad_title},
+  {"truncated PSF",truncated_header_and_table},
+  {"duplicate key/path traversal",duplicate_and_traversal},
+  {"extracted application discovery",discover_directory},
+  {"filesystem escape rejected",reject_escape_before_filesystem_probe}
+ };
+ unsigned passed=0;
+ for(const auto& [name,test]:tests){
+  try{
+   test();++passed;std::cout<<"[PASS] "<<name<<'\n';
+  }catch(const std::exception& error){
+   std::cerr<<"[FAIL] "<<name<<": "<<error.what()<<'\n';
+   return 1;
+  }
+ }
+ std::cout<<passed<<"/"<<tests.size()<<" tests passed\n";
+ return 0;
+}
