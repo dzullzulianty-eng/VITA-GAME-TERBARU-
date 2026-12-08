@@ -50,6 +50,7 @@ const char* kernel_runtime_error_name(KernelRuntimeError e) noexcept{
  case KernelRuntimeError::ImportResolutionFailure:return "import-resolution-failure";case KernelRuntimeError::ImportPatchFailure:return "import-patch-failure";
  case KernelRuntimeError::DependencyBusy:return "dependency-busy";case KernelRuntimeError::EntryInvokerMissing:return "entry-invoker-missing";
  case KernelRuntimeError::GuestExecutionFault:return "guest-execution-fault";
+ case KernelRuntimeError::InstructionBudgetExceeded:return "instruction-budget-exceeded";
  }return "unknown";
 }
 
@@ -113,6 +114,23 @@ KernelRuntimeResult KernelProcessTable::exit(std::uint32_t id,std::int32_t code)
 KernelRuntimeResult KernelProcessTable::fault(std::uint32_t id){
  auto i=processes_.find(id);if(i==processes_.end())return kr(KernelRuntimeError::ProcessNotFound,"Unknown process");
  i->second.state=KernelProcessState::Faulted;return {};
+}
+KernelRuntimeResult KernelProcessTable::configure_application(std::uint32_t id,std::string title,std::string title_id,std::string executable,std::uint32_t entry){
+ auto p=processes_.find(id);if(p==processes_.end())return kr(KernelRuntimeError::ProcessNotFound,"Unknown process");
+ if(p->second.state!=KernelProcessState::Created)return kr(KernelRuntimeError::InvalidState,"Application identity must be attached before start");
+ if(title.empty()||title_id.empty()||executable.empty()||!entry)return kr(KernelRuntimeError::InvalidArgument,"Application identity, executable path and entry are required");
+ p->second.title=std::move(title);p->second.title_id=std::move(title_id);p->second.executable_path=std::move(executable);
+ p->second.entry_point=entry;p->second.address_space_isolated=false;return {};
+}
+KernelRuntimeResult KernelProcessTable::set_main_thread(std::uint32_t id,std::uint32_t tid){
+ auto p=processes_.find(id);if(p==processes_.end())return kr(KernelRuntimeError::ProcessNotFound,"Unknown process");
+ if(p->second.state!=KernelProcessState::Created||!tid)return kr(KernelRuntimeError::InvalidState,"Main thread can only be assigned before process start");
+ p->second.main_thread_id=tid;return {};
+}
+KernelRuntimeResult KernelProcessTable::destroy(std::uint32_t id){
+ auto p=processes_.find(id);if(p==processes_.end())return kr(KernelRuntimeError::ProcessNotFound,"Unknown process");
+ if(p->second.state==KernelProcessState::Running)return kr(KernelRuntimeError::ObjectBusy,"Cannot discard a running process record");
+ processes_.erase(p);return {};
 }
 std::optional<KernelProcessInfo> KernelProcessTable::find(std::uint32_t id)const{
  auto i=processes_.find(id);return i==processes_.end()?std::nullopt:std::optional<KernelProcessInfo>{i->second};
@@ -202,6 +220,60 @@ std::optional<std::uint32_t> KernelThreadManager::guest_register(std::uint32_t i
 }
 std::optional<std::uint32_t> KernelThreadManager::guest_pc(std::uint32_t id)const{
  auto i=threads_.find(id);return i==threads_.end()?std::nullopt:std::optional<std::uint32_t>{i->second.cpu->pc()};
+}
+
+KernelRuntimeResult KernelThreadManager::set_guest_register(std::uint32_t id,unsigned index,std::uint32_t value){
+ auto t=threads_.find(id);if(t==threads_.end())return kr(KernelRuntimeError::ThreadNotFound,"Unknown thread");
+ if(t->second.info.state==KernelThreadState::Running)return kr(KernelRuntimeError::InvalidState,"Cannot edit a running CPU context");
+ if(index>14U)return kr(KernelRuntimeError::InvalidArgument,"Only R0-R14 can be set");
+ try{t->second.cpu->set_register(index,value);return {};}catch(const std::exception&e){return kr(KernelRuntimeError::InvalidArgument,e.what());}
+}
+KernelGuestRunResult KernelThreadManager::run_until_return(std::uint32_t id,std::uint32_t sentinel,std::size_t budget){
+ KernelGuestRunResult out;
+ if(!sentinel||!budget){out.error=KernelRuntimeError::InvalidArgument;out.message="Return sentinel and instruction budget are required";return out;}
+ auto t=threads_.find(id);if(t==threads_.end()){out.error=KernelRuntimeError::ThreadNotFound;out.message="Unknown thread";return out;}
+ if(t->second.info.state!=KernelThreadState::Ready){out.error=KernelRuntimeError::InvalidState;out.message="Thread must be Ready";return out;}
+ for(std::size_t i=0;i<budget;++i){
+  if(t->second.cpu->pc()==sentinel){t->second.info.state=KernelThreadState::Terminated;t->second.cpu->set_halted(true);out.returned=true;out.return_value=t->second.cpu->register_value(0U);out.instructions_executed=i;return out;}
+  const auto step_result=step(id);
+  if(step_result.error!=KernelRuntimeError::None){out.error=step_result.error;out.message=step_result.message;out.instructions_executed=i+1U;return out;}
+ }
+ out.error=KernelRuntimeError::InstructionBudgetExceeded;out.message="Guest thread did not return within the instruction budget";out.instructions_executed=budget;return out;
+}
+KernelGuestRunResult KernelThreadManager::invoke_guest_entry(std::uint32_t tid,std::uint32_t entry,bool thumb,std::uint32_t arg0,std::uint32_t arg1,std::size_t budget){
+ KernelGuestRunResult out;
+ if(!entry||!budget){out.error=KernelRuntimeError::InvalidArgument;out.message="Guest entry and instruction budget are required";return out;}
+ auto thread=threads_.find(tid);if(thread==threads_.end()){out.error=KernelRuntimeError::ThreadNotFound;out.message="Unknown invoking thread";return out;}
+ if(thread->second.info.state!=KernelThreadState::Ready){out.error=KernelRuntimeError::InvalidState;out.message="Invoking thread must be Ready";return out;}
+ const auto& info=thread->second.info;const std::uint64_t stack_end=static_cast<std::uint64_t>(info.stack_base)+info.stack_size;
+ if(stack_end>std::numeric_limits<std::uint32_t>::max()){out.error=KernelRuntimeError::InvalidArgument;out.message="Guest invocation stack overflows";return out;}
+ const auto sp=static_cast<std::uint32_t>(stack_end&~std::uint64_t{7U});
+ constexpr std::uint32_t sentinel=0xFFFFF000U;const auto address=entry&~1U;
+ if((!thumb&&(address&3U))||!guest_range_accessible(memory_,address,thumb?2U:4U,MemoryAccess::Execute)||
+    !guest_range_accessible(memory_,info.stack_base,info.stack_size,MemoryAccess::Write)){
+  out.error=KernelRuntimeError::PermissionFailure;out.message="Entry is not executable or invocation stack is not User-writable";return out;
+ }
+ try{
+  Armv7Cpu cpu(memory_);cpu.reset(address,thumb);cpu.set_cpsr_value((cpu.cpsr_value()&~cpsr::ModeMask)|mode_bits(CpuMode::User));
+  cpu.set_register(0U,arg0);cpu.set_register(1U,arg1);cpu.set_register(13U,sp);cpu.set_register(14U,sentinel);
+  for(std::size_t i=0;i<budget;++i){
+   if(cpu.pc()==sentinel){out.returned=true;out.return_value=cpu.register_value(0U);out.instructions_executed=i;return out;}
+   const auto step_result=cpu.step();
+   if(step_result.status==StepStatus::ExceptionTaken&&step_result.exception==CpuException::SupervisorCall){
+    const auto dispatched=hle_registry_.dispatch(cpu,memory_,step_result,tid,info.process_id);
+    if(!dispatched){out.error=KernelRuntimeError::GuestExecutionFault;out.message=dispatched.message.empty()?"Guest entry SVC is not handled":dispatched.message;out.instructions_executed=i+1U;return out;}
+   }else if(step_result.status==StepStatus::ExceptionTaken){
+    out.error=KernelRuntimeError::GuestExecutionFault;out.message=step_result.detail.empty()?exception_name(step_result.exception):step_result.detail;out.instructions_executed=i+1U;return out;
+   }
+  }
+  out.error=KernelRuntimeError::InstructionBudgetExceeded;out.message="Guest module entry did not return within budget";out.instructions_executed=budget;return out;
+ }catch(const std::bad_alloc&){out.error=KernelRuntimeError::OutOfMemory;out.message="Guest execution CPU context allocation failed";return out;}
+ catch(const std::exception&e){out.error=KernelRuntimeError::GuestExecutionFault;out.message=e.what();return out;}
+}
+KernelRuntimeResult KernelThreadManager::destroy(std::uint32_t id){
+ auto t=threads_.find(id);if(t==threads_.end())return kr(KernelRuntimeError::ThreadNotFound,"Unknown thread");
+ if(t->second.info.state==KernelThreadState::Running)return kr(KernelRuntimeError::ObjectBusy,"Cannot destroy a Running thread");
+ threads_.erase(t);if(threads_.empty())next_schedule_index_=0U;else next_schedule_index_%=threads_.size();return {};
 }
 
 // Immediate, non-blocking mutex/semaphore/event-flag operations.

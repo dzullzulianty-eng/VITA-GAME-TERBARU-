@@ -17,7 +17,7 @@ enum class KernelRuntimeError : std::uint8_t {
  MappingFailure, PermissionFailure, ObjectBusy, ObjectNotOwned, WouldBlock,
  Overflow, InvalidState, ProcessNotFound, ThreadNotFound, ModuleNotFound,
  ModuleParseFailure, ImportResolutionFailure, ImportPatchFailure, DependencyBusy,
- EntryInvokerMissing, GuestExecutionFault
+ EntryInvokerMissing, GuestExecutionFault, InstructionBudgetExceeded
 };
 struct KernelRuntimeResult { KernelRuntimeError error{KernelRuntimeError::None}; std::string message{}; [[nodiscard]] explicit operator bool() const noexcept { return error==KernelRuntimeError::None; } };
 struct KernelMemoryBlock {
@@ -42,7 +42,7 @@ private:
  std::uint32_t next_handle_{1U};
 };
 enum class KernelProcessState : std::uint8_t { Created,Running,Exited,Faulted };
-struct KernelProcessInfo {std::uint32_t id{};std::string name{};std::uint32_t main_module_id{};KernelProcessState state{KernelProcessState::Created};std::int32_t exit_code{};};
+struct KernelProcessInfo {std::uint32_t id{};std::string name{};std::uint32_t main_module_id{};KernelProcessState state{KernelProcessState::Created};std::int32_t exit_code{};std::string title{},title_id{},executable_path{};std::uint32_t entry_point{},main_thread_id{};bool address_space_isolated{false};};
 struct KernelProcessResult {KernelRuntimeError error{KernelRuntimeError::None};std::string message{};std::uint32_t process_id{};[[nodiscard]]explicit operator bool()const noexcept{return error==KernelRuntimeError::None;}};
 class KernelProcessTable final {
 public:
@@ -50,6 +50,9 @@ public:
  [[nodiscard]] KernelRuntimeResult mark_running(std::uint32_t);
  [[nodiscard]] KernelRuntimeResult exit(std::uint32_t,std::int32_t);
  [[nodiscard]] KernelRuntimeResult fault(std::uint32_t);
+ [[nodiscard]] KernelRuntimeResult configure_application(std::uint32_t,std::string,std::string,std::string,std::uint32_t);
+ [[nodiscard]] KernelRuntimeResult set_main_thread(std::uint32_t,std::uint32_t);
+ [[nodiscard]] KernelRuntimeResult destroy(std::uint32_t);
  [[nodiscard]] std::optional<KernelProcessInfo> find(std::uint32_t)const;
  [[nodiscard]] std::size_t size()const noexcept{return processes_.size();}
 private:std::map<std::uint32_t,KernelProcessInfo> processes_{};std::uint32_t next_id_{1U};
@@ -63,12 +66,17 @@ struct KernelThreadInfo {
 struct KernelThreadResult {KernelRuntimeError error{KernelRuntimeError::None};std::string message{};std::uint32_t thread_id{};[[nodiscard]]explicit operator bool()const noexcept{return error==KernelRuntimeError::None;}};
 struct KernelThreadStepResult {KernelRuntimeError error{KernelRuntimeError::None};std::string message{};StepResult cpu_step{};bool hle_dispatched{false};};
 struct KernelSchedulerResult {KernelRuntimeError error{KernelRuntimeError::None};std::string message{};std::size_t instructions_executed{},threads_faulted{};};
+struct KernelGuestRunResult {KernelRuntimeError error{KernelRuntimeError::None};std::string message{};std::size_t instructions_executed{};std::uint32_t return_value{};bool returned{false};[[nodiscard]]explicit operator bool()const noexcept{return error==KernelRuntimeError::None&&returned;}};
 class KernelThreadManager final {
 public:
  KernelThreadManager(VirtualMemory&,const SceHleRegistry&);
  [[nodiscard]] KernelThreadResult create(std::uint32_t,std::string,std::uint32_t,std::uint32_t,std::uint32_t,std::uint8_t=128U);
  [[nodiscard]] KernelRuntimeResult suspend(std::uint32_t);[[nodiscard]]KernelRuntimeResult resume(std::uint32_t);[[nodiscard]]KernelRuntimeResult terminate(std::uint32_t);
  [[nodiscard]] KernelThreadStepResult step(std::uint32_t);
+ [[nodiscard]] KernelRuntimeResult set_guest_register(std::uint32_t,unsigned,std::uint32_t);
+ [[nodiscard]] KernelGuestRunResult run_until_return(std::uint32_t,std::uint32_t,std::size_t);
+ [[nodiscard]] KernelGuestRunResult invoke_guest_entry(std::uint32_t,std::uint32_t,bool,std::uint32_t,std::uint32_t,std::size_t);
+ [[nodiscard]] KernelRuntimeResult destroy(std::uint32_t);
  [[nodiscard]] KernelSchedulerResult run_round_robin(std::size_t instruction_budget);
  [[nodiscard]] std::optional<KernelThreadInfo> find(std::uint32_t)const;
  [[nodiscard]] std::optional<std::uint32_t> guest_register(std::uint32_t,unsigned)const;
