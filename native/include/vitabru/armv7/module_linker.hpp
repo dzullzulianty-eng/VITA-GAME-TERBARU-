@@ -63,6 +63,8 @@ struct SceLibraryExport {
 
 struct SceLibraryImport {
     std::uint32_t library_nid{};
+    std::uint16_t version{};
+    std::uint16_t flags{};
     std::string name{};
     std::vector<SceSymbolImport> functions{};
     std::vector<SceSymbolImport> variables{};

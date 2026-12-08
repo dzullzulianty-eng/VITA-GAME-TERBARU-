@@ -49,6 +49,20 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
         if (link) registers_[14] = current_address + 4U;
         write_pc(target, true); return StepStatus::Executed;
     }
+    // ARMv7 MOVW/MOVT (immediate) used by import veneers to materialize 32-bit targets.
+    const std::uint32_t wide_move = opcode & 0x0FF00000U;
+    if (wide_move == 0x03000000U || wide_move == 0x03400000U) {
+        const unsigned rd = (opcode >> 12U) & 0xFU;
+        if (rd == 15U) return undefined();
+        const std::uint32_t immediate =
+            ((opcode >> 4U) & 0xF000U) | (opcode & 0x0FFFU);
+        if (wide_move == 0x03000000U) {
+            registers_[rd] = immediate;
+        } else {
+            registers_[rd] = (registers_[rd] & 0x0000FFFFU) | (immediate << 16U);
+        }
+        return StepStatus::Executed;
+    }
     if ((opcode & 0x0FBF0FFFU) == 0x010F0000U) {
         const bool read_spsr = (opcode & (1U << 22U)) != 0U;
         const unsigned rd = (opcode >> 12U) & 0xFU;

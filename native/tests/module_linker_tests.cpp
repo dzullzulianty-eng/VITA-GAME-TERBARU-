@@ -285,6 +285,54 @@ void test_export_record_rejects_unknown_payloads() {
     REQUIRE(result.error == ModuleLinkError::UnsupportedExportRecord);
 }
 
+void test_import_version_and_flags_are_preserved() {
+    TestMemory memory;
+    const SceModuleImage importer = parse_importer(memory, true);
+    REQUIRE(importer.imports.size() == 1U);
+    REQUIRE(importer.imports[0].version == 1U);
+    REQUIRE(importer.imports[0].flags == 0x0008U);
+}
+
+void test_resolver_requires_exact_library_name() {
+    TestMemory memory;
+    SceModuleImage provider = parse_provider(memory);
+    provider.exports[0].name = "DifferentLibraryName";
+    const SceModuleImage importer = parse_importer(memory);
+    const std::array<SceModuleImage, 1U> providers{provider};
+    const ModuleResolveResult linked = SceModuleLinker::resolve_imports(importer, providers);
+    REQUIRE(linked.error == ModuleLinkError::None);
+    REQUIRE(linked.resolved.empty());
+    REQUIRE(linked.unresolved.size() == 2U);
+}
+
+void test_resolver_rejects_provider_below_import_minimum_version() {
+    TestMemory memory;
+    SceModuleImage provider = parse_provider(memory);
+    provider.exports[0].version = 0U;
+    const SceModuleImage importer = parse_importer(memory);
+    const std::array<SceModuleImage, 1U> providers{provider};
+    const ModuleResolveResult linked = SceModuleLinker::resolve_imports(importer, providers);
+    REQUIRE(linked.error == ModuleLinkError::None);
+    REQUIRE(linked.resolved.empty());
+    REQUIRE(linked.unresolved.size() == 2U);
+}
+
+void test_resolver_selects_highest_compatible_provider_version() {
+    TestMemory memory;
+    SceModuleImage older = parse_provider(memory);
+    SceModuleImage newer = older;
+    older.exports[0].version = 1U;
+    newer.exports[0].version = 2U;
+    newer.exports[0].functions[0].address += 0x100U;
+    SceModuleImage importer = parse_importer(memory);
+    importer.imports[0].version = 2U;
+    const std::array<SceModuleImage, 2U> providers{older, newer};
+    const ModuleResolveResult linked = SceModuleLinker::resolve_imports(importer, providers);
+    REQUIRE(linked.error == ModuleLinkError::None);
+    REQUIRE(linked.resolved.size() == 2U);
+    REQUIRE(linked.resolved[0].target_address == newer.exports[0].functions[0].address);
+}
+
 void test_duplicate_provider_library_is_rejected() {
     TestMemory memory;
     const SceModuleImage provider = parse_provider(memory);
@@ -306,6 +354,10 @@ int main() {
         {"mixed import record sizes", test_malformed_import_table_rejected},
         {"invalid module info pointer", test_invalid_module_info_pointer_fails_closed},
         {"unsupported export record payload", test_export_record_rejects_unknown_payloads},
+        {"import version and flags preserved", test_import_version_and_flags_are_preserved},
+        {"exact library name match", test_resolver_requires_exact_library_name},
+        {"minimum import version", test_resolver_rejects_provider_below_import_minimum_version},
+        {"highest compatible provider version", test_resolver_selects_highest_compatible_provider_version},
         {"duplicate provider library", test_duplicate_provider_library_is_rejected},
     };
     unsigned passed = 0U;

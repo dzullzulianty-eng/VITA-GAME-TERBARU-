@@ -383,6 +383,8 @@ void validate_pointer_array(
                                "SCE import record version or flags are unsupported"};
         }
         library.library_nid = library_nid;
+        library.version = version;
+        library.flags = flags;
         library.weak = (flags & 0x0008U) != 0U;
         library.name = read_string(memory, name_pointer, segments, config);
         library.functions = parse_import_symbols(
@@ -463,13 +465,22 @@ ModuleResolveResult SceModuleLinker::resolve_imports(
             for (const SceModuleImage& provider : providers) {
                 for (const SceLibraryExport& exported : provider.exports) {
                     if (exported.library_nid != library.library_nid ||
-                        (exported.flags & 0x0001U) == 0U) continue;
-                    if (provider_library != nullptr) {
+                        exported.name != library.name ||
+                        (exported.flags & 0x0001U) == 0U ||
+                        exported.version < library.version) {
+                        continue;
+                    }
+                    if (provider_library == nullptr ||
+                        exported.version > provider_library->version) {
+                        provider_library = &exported;
+                        continue;
+                    }
+                    if (exported.version == provider_library->version) {
                         result.error = ModuleLinkError::InvalidLibraryRecord;
-                        result.message = "More than one loaded provider exports the same library NID";
+                        result.message =
+                            "Multiple loaded providers export the same library name, NID and compatible version";
                         return result;
                     }
-                    provider_library = &exported;
                 }
             }
 
