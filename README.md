@@ -1,6 +1,6 @@
 # VITA BRU
 
-Android-first PlayStation Vita emulator foundation using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, software physical/virtual memory, a bounded ELF/SELF loader, SCE module metadata parsing, import linking, an explicit HLE dispatch registry, and an early kernel runtime. It is not yet a complete or runnable PS Vita emulator: there is no GXM renderer, full firmware/HLE implementation, isolated process MMU, Android application, or APK.
+Android-first PlayStation Vita emulator foundation using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, software physical/virtual memory, a bounded ELF/SELF loader, SCE module metadata parsing, import linking, an explicit HLE dispatch registry, an early kernel runtime, and a first GXM guest front end/command-recording contract. It is not yet a complete or runnable PS Vita emulator: there is no real GPU backend, full firmware/HLE implementation, isolated process MMU, Android application, or APK.
 
 ## Stage 1 — ARMv7 CPU interpreter
 
@@ -69,6 +69,15 @@ See docs/VARIABLE_IMPORT_AND_HLE_STAGE6B.md.
 
 See docs/KERNEL_RUNTIME_STAGE6C.md.
 
+## Stage 7A — GXM guest front end and command processor contract
+
+- Adds 32-bit Vita GXM ABI records and fixed-size checks for initialize/context/render-target/surface/notification structures.
+- Adds a guest-memory-safe GXM runtime for context and render-target lifecycles, scene state, program/stream binding, and indexed draw command recording.
+- Checks guest ranges with User permissions, snapshots bounded U16/U32 index data, and signals guest notifications only after backend submission succeeds.
+- Introduces an injectable backend contract; no OpenGL ES/Vulkan backend or GXP/USSE shader translator is claimed in this stage.
+
+See docs/GXM_STAGE7A.md for the implemented API subset, safety rules, tests, and remaining work.
+
 ## Current limitations
 
 This is still not a complete PS Vita emulator and cannot yet promise commercial game compatibility or prevent all blank screens/crashes.
@@ -76,7 +85,7 @@ This is still not a complete PS Vita emulator and cannot yet promise commercial 
 - CPU: ARMv7/Thumb remains a subset; VFP/NEON, CP15, real MMU/TLB behavior, cycle accuracy and many exception semantics are missing.
 - Kernel/runtime: process records share one VirtualMemory; process address-space isolation, preemption, blocking wait queues, timeouts, priority inheritance, TLS, full syscall/HLE coverage and verified firmware NID databases remain missing.
 - Modules/filesystem: module entry execution is delegated to a callback; firmware discovery, application boot context, file-system services, VPK/PKG installation and package metadata are incomplete.
-- Graphics: no Vita GXM command processor, shader translator, render-target/framebuffer path, texture decoding or Android Vulkan/OpenGL ES backend exists. Stage 6B/6C therefore do not fix GPU black screens.
+- Graphics: Stage 7A now has a validated GXM guest front end and backend contract, but still has no OpenGL ES/Vulkan renderer, GXP/USSE shader translation, vertex attribute fetch validation, texture/surface decoding, synchronization/display queue or framebuffer presentation. Stage 7A does not yet fix GPU black screens.
 - Platform: no Android UI/JNI integration, audio/input backend or APK packaging is present.
 - Loader: only documented ELF/SELF profiles and selected relocation codes are supported; encrypted retail SELF, unsupported relocation variants, branch veneers/interworking and TLS remain unsupported.
 

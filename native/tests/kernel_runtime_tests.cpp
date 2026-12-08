@@ -84,6 +84,52 @@ struct GuestFixture{
  }
 };
 
+void put_elf16(std::vector<std::uint8_t>& bytes,std::size_t offset,std::uint16_t value){
+ bytes[offset]=static_cast<std::uint8_t>(value&0xFFU);
+ bytes[offset+1U]=static_cast<std::uint8_t>(value>>8U);
+}
+void put_elf32(std::vector<std::uint8_t>& bytes,std::size_t offset,std::uint32_t value){
+ for(unsigned i=0;i<4U;++i)bytes[offset+i]=static_cast<std::uint8_t>(value>>(i*8U));
+}
+void write_test_elf_header(std::vector<std::uint8_t>& file,std::uint16_t type,
+                           std::uint32_t entry,std::uint32_t phoff,std::uint16_t phnum){
+ file[0]=0x7FU;file[1]='E';file[2]='L';file[3]='F';
+ file[4]=1U;file[5]=1U;file[6]=1U;
+ put_elf16(file,0x10U,type);put_elf16(file,0x12U,40U);
+ put_elf32(file,0x14U,1U);put_elf32(file,0x18U,entry);put_elf32(file,0x1CU,phoff);
+ put_elf32(file,0x20U,0U);put_elf32(file,0x24U,0x05000000U);
+ put_elf16(file,0x28U,52U);put_elf16(file,0x2AU,32U);put_elf16(file,0x2CU,phnum);
+ put_elf16(file,0x2EU,40U);put_elf16(file,0x30U,0U);put_elf16(file,0x32U,0U);
+}
+void write_test_load_header(std::vector<std::uint8_t>& file,std::size_t offset,
+                            std::uint32_t file_offset,std::uint32_t vaddr,
+                            std::uint32_t file_size,std::uint32_t memory_size,
+                            std::uint32_t flags){
+ put_elf32(file,offset,1U);put_elf32(file,offset+4U,file_offset);
+ put_elf32(file,offset+8U,vaddr);put_elf32(file,offset+12U,vaddr);
+ put_elf32(file,offset+16U,file_size);put_elf32(file,offset+20U,memory_size);
+ put_elf32(file,offset+24U,flags);put_elf32(file,offset+28U,0x1000U);
+}
+std::vector<std::uint8_t> make_module_with_non_executable_stop(){
+ constexpr std::uint32_t first=0x1000U,second=0x2000U,rela=0x3000U;
+ std::vector<std::uint8_t> file(0x3014U,0U);
+ write_test_elf_header(file,0xFE04U,0U,52U,3U);
+ write_test_load_header(file,52U,first,0U,0x100U,0x1000U,5U);
+ write_test_load_header(file,84U,second,0x1000U,8U,0x2000U,6U);
+ put_elf32(file,116U,0x60000000U);put_elf32(file,120U,rela);
+ put_elf32(file,124U,0U);put_elf32(file,128U,0U);
+ put_elf32(file,132U,20U);put_elf32(file,136U,20U);put_elf32(file,140U,4U);
+ put_elf32(file,first+0x44U,0x80U);
+ put_elf32(file,first+0x48U,0x40000010U);
+ put_elf32(file,first+0x80U,0xE3A0002AU);
+ const std::uint32_t short_first=1U|(2U<<8U)|(1U<<16U);
+ put_elf32(file,rela,short_first);put_elf32(file,rela+4U,0x09000000U);
+ const std::uint32_t long_first=(3U<<8U)|(1U<<16U);
+ put_elf32(file,rela+8U,long_first);put_elf32(file,rela+12U,0x90U);
+ put_elf32(file,rela+16U,4U);
+ return file;
+}
+
 void test_thread_manager_executes_user_svc_and_dispatches_hle(){
  GuestFixture guest;SceHleRegistry hle;
  const auto registered=hle.register_function(0x1111U,"SceFixtureLib",1U,0x2222U,
@@ -110,6 +156,68 @@ void test_thread_manager_marks_unhandled_svc_as_faulted(){
  CHECK(threads.find(thread.thread_id)->state==KernelThreadState::Faulted);
 }
 
+void test_thread_creation_rejects_stack_with_unmapped_middle_page(){
+ GuestFixture guest;SceHleRegistry hle;
+ guest.vm.unmap(GuestFixture::va+0x3000U,0x1000U);
+ KernelThreadManager threads(guest.vm,hle);
+ const auto thread=threads.create(2U,"stack-hole",GuestFixture::va+0x100U,
+                                  GuestFixture::va+0x2000U,0x3000U);
+ CHECK(!static_cast<bool>(thread));
+ CHECK(thread.error==KernelRuntimeError::PermissionFailure);
+ CHECK(!threads.find(thread.thread_id).has_value());
+}
+
+void test_thread_creation_rejects_unaligned_arm_entry(){
+ GuestFixture guest;SceHleRegistry hle;
+ KernelThreadManager threads(guest.vm,hle);
+ const auto thread=threads.create(3U,"unaligned-arm",GuestFixture::va+0x102U,
+                                  GuestFixture::va+0x3000U,0x1000U);
+ CHECK(!static_cast<bool>(thread));
+ CHECK(thread.error==KernelRuntimeError::InvalidArgument);
+}
+
+void test_thread_manager_faults_when_hle_handler_throws(){
+ GuestFixture guest;SceHleRegistry hle;
+ const auto registered=hle.register_function(0x1111U,"SceFixtureLib",1U,0x3333U,
+  [](const std::array<std::uint32_t,4U>&,VirtualMemory&)->std::int32_t{
+   throw std::runtime_error("intentional fixture failure");
+  });
+ CHECK(static_cast<bool>(registered));
+ guest.put32(GuestFixture::va+0x100U,0xEF000000U|registered.dispatch_token);
+ KernelThreadManager threads(guest.vm,hle);
+ const auto thread=threads.create(4U,"hle-failure",GuestFixture::va+0x100U,
+                                  GuestFixture::va+0x3000U,0x1000U);
+ CHECK(static_cast<bool>(thread));
+ const auto step=threads.step(thread.thread_id);
+ CHECK(step.error==KernelRuntimeError::GuestExecutionFault);
+ CHECK(!step.hle_dispatched);
+ CHECK(step.message.find("intentional fixture failure")!=std::string::npos);
+ CHECK(threads.find(thread.thread_id)->state==KernelThreadState::Faulted);
+}
+
+void test_scheduler_obeys_priority_and_round_robins_within_priority(){
+ GuestFixture guest;SceHleRegistry hle;
+ guest.put32(GuestFixture::va+0x100U,0xE3A00001U);
+ guest.put32(GuestFixture::va+0x200U,0xE3A00002U);
+ guest.put32(GuestFixture::va+0x300U,0xE3A00003U);
+ KernelThreadManager threads(guest.vm,hle);
+ const auto first=threads.create(5U,"priority-first",GuestFixture::va+0x100U,
+                                 GuestFixture::va+0x3000U,0x1000U,10U);
+ const auto second=threads.create(5U,"priority-second",GuestFixture::va+0x200U,
+                                  GuestFixture::va+0x3000U,0x1000U,10U);
+ const auto lower=threads.create(5U,"lower-priority",GuestFixture::va+0x300U,
+                                 GuestFixture::va+0x3000U,0x1000U,20U);
+ CHECK(first&&second&&lower);
+ const auto first_run=threads.run_round_robin(1U);CHECK(first_run.instructions_executed==1U);
+ CHECK(threads.find(first.thread_id)->instruction_count==1U);
+ CHECK(threads.find(second.thread_id)->instruction_count==0U);
+ CHECK(threads.find(lower.thread_id)->instruction_count==0U);
+ const auto second_run=threads.run_round_robin(1U);CHECK(second_run.instructions_executed==1U);
+ CHECK(threads.find(first.thread_id)->instruction_count==1U);
+ CHECK(threads.find(second.thread_id)->instruction_count==1U);
+ CHECK(threads.find(lower.thread_id)->instruction_count==0U);
+}
+
 void test_module_manager_rejects_invalid_image_without_leaking_mapping(){
  PhysicalMemory physical;VirtualMemory vm(physical);SceHleRegistry hle;SceModuleManager modules(physical,vm,hle);
  ExecutableLoaderConfig config;config.physical_pool_base=0x70000000U;config.physical_pool_size=0x4000U;
@@ -117,6 +225,17 @@ void test_module_manager_rejects_invalid_image_without_leaking_mapping(){
  const auto result=modules.load("invalid",invalid,config);
  CHECK(!static_cast<bool>(result));CHECK(result.module_id==0U);
  CHECK(modules.size()==0U);CHECK(physical.region_count()==0U);CHECK(vm.mapping_count()==0U);
+}
+
+void test_module_manager_rejects_non_executable_module_stop_and_rolls_back(){
+ PhysicalMemory physical;VirtualMemory vm(physical);SceHleRegistry hle;SceModuleManager modules(physical,vm,hle);
+ ExecutableLoaderConfig config;config.physical_pool_base=0x70000000U;config.physical_pool_size=0x4000U;
+ const auto image=make_module_with_non_executable_stop();
+ const auto result=modules.load("bad-module-stop",image,config);
+ CHECK(!static_cast<bool>(result));
+ CHECK(result.error==KernelRuntimeError::ModuleParseFailure);
+ CHECK(result.module_id==0U);CHECK(modules.size()==0U);
+ CHECK(physical.region_count()==0U);CHECK(vm.mapping_count()==0U);
 }
 }
 int main(){
@@ -127,7 +246,12 @@ int main(){
   {"mutex semaphore event flags",test_mutex_semaphore_and_event_flag_state_machines},
   {"user SVC HLE thread",test_thread_manager_executes_user_svc_and_dispatches_hle},
   {"unhandled SVC thread fault",test_thread_manager_marks_unhandled_svc_as_faulted},
-  {"module loader invalid image rollback",test_module_manager_rejects_invalid_image_without_leaking_mapping}
+  {"thread stack full-range validation",test_thread_creation_rejects_stack_with_unmapped_middle_page},
+  {"ARM thread entry alignment",test_thread_creation_rejects_unaligned_arm_entry},
+  {"HLE callback exception fails closed",test_thread_manager_faults_when_hle_handler_throws},
+  {"priority scheduler and equal-priority rotation",test_scheduler_obeys_priority_and_round_robins_within_priority},
+  {"module loader invalid image rollback",test_module_manager_rejects_invalid_image_without_leaking_mapping},
+  {"non-executable module_stop rollback",test_module_manager_rejects_non_executable_module_stop_and_rolls_back}
  };
  unsigned passed=0;for(const auto& [name,test]:tests){try{test();++passed;std::cout<<"[PASS] "<<name<<'\n';}catch(const std::exception& e){std::cerr<<"[FAIL] "<<name<<": "<<e.what()<<'\n';return 1;}}
  std::cout<<passed<<"/"<<tests.size()<<" tests passed\n";return 0;

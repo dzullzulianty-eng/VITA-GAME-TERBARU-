@@ -40,10 +40,19 @@ HleDispatchResult SceHleRegistry::dispatch(Armv7Cpu& cpu,VirtualMemory& memory,c
  if(step.status!=StepStatus::ExceptionTaken||step.exception!=CpuException::SupervisorCall)return disp_fail(HleDispatchError::NotSupervisorCall,"Expected SupervisorCall StepResult");
  if(step.instruction_size!=4U||(step.opcode&0xFF000000U)!=0xEF000000U||cpu.mode()!=CpuMode::Supervisor)return disp_fail(HleDispatchError::InvalidTrapInstruction,"Trap must be ARM SVC in Supervisor mode");
  const auto token=step.opcode&0x00FFFFFFU;const auto it=functions_by_token_.find(token);if(!token||it==functions_by_token_.end())return disp_fail(HleDispatchError::UnknownDispatchToken,"SVC token is not registered");
- HleDispatchResult out;out.handled=true;out.dispatch_token=token;
  const std::array<std::uint32_t,4U> args{cpu.register_value(0),cpu.register_value(1),cpu.register_value(2),cpu.register_value(3)};
- try{out.return_value=it->second.handler(args,memory);}catch(const std::exception& e){out.error=HleDispatchError::HandlerFailure;out.message=e.what();out.return_value=-1;}catch(...){out.error=HleDispatchError::HandlerFailure;out.message="HLE callback threw";out.return_value=-1;}
+ HleDispatchResult out;out.dispatch_token=token;
+ try{
+  out.return_value=it->second.handler(args,memory);
+ }catch(const std::exception& e){
+  return disp_fail(HleDispatchError::HandlerFailure,std::string("HLE callback failed: ")+e.what());
+ }catch(...){
+  return disp_fail(HleDispatchError::HandlerFailure,"HLE callback threw an unknown exception");
+ }
  cpu.set_register(0,static_cast<std::uint32_t>(out.return_value));
- if(!cpu.exception_return()){out.error=HleDispatchError::ExceptionReturnFailed;out.message="CPU failed to restore CPSR/LR";out.handled=false;}return out;
+ if(!cpu.exception_return())
+  return disp_fail(HleDispatchError::ExceptionReturnFailed,"CPU failed to restore CPSR/LR");
+ out.handled=true;
+ return out;
 }
 } // namespace vitabru::armv7

@@ -9,6 +9,7 @@ add_library(vitabru_armv7 STATIC
     src/armv7/cpu.cpp
     src/armv7/arm.cpp
     src/armv7/thumb.cpp
+    src/gxm/runtime.cpp
 )
 
 add_library(VitaBru::Armv7 ALIAS vitabru_armv7)
@@ -86,4 +87,14 @@ if(VITABRU_BUILD_TESTS AND NOT ANDROID)
         target_compile_options(vitabru_kernel_runtime_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME vitabru_kernel_runtime_tests COMMAND vitabru_kernel_runtime_tests)
+
+    add_executable(vitabru_gxm_tests tests/gxm_runtime_tests.cpp)
+    target_link_libraries(vitabru_gxm_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_gxm_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vitabru_gxm_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(vitabru_gxm_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME vitabru_gxm_tests COMMAND vitabru_gxm_tests)
 endif()
