@@ -304,7 +304,10 @@ void test_unload_releases_virtual_and_physical_image() {
     REQUIRE(static_cast<bool>(loader.load(elf)));
     REQUIRE(physical.region_count() == 1U);
     REQUIRE(virtual_memory.is_mapped(kCodeVaddr, MemoryAccess::Execute, MemoryPrivilege::User));
-    loader.unload();
+    const auto cleanup = loader.unload_checked();
+    REQUIRE(static_cast<bool>(cleanup));
+    REQUIRE(cleanup.mappings_remaining == 0U);
+    REQUIRE(cleanup.physical_pool_released);
     REQUIRE(!loader.loaded());
     REQUIRE(physical.region_count() == 0U);
     REQUIRE(!virtual_memory.is_mapped(kCodeVaddr, MemoryAccess::Read, MemoryPrivilege::User));

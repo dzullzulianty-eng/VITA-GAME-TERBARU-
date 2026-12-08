@@ -22,7 +22,8 @@ enum class LoadError : std::uint8_t {
     InvalidSelfHeader,
     UnsupportedSelfVersion,
     UnsupportedSelfType,
-    EncryptedSelfUnsupported,
+    UnsupportedEncryptedContent,
+    EncryptedSelfUnsupported = UnsupportedEncryptedContent,
     CompressedSelfUnsupported,
     InvalidElfHeader,
     UnsupportedArchitecture,
@@ -65,6 +66,8 @@ struct LoadedSegmentInfo {
     std::uint8_t segment_index{};
 };
 
+struct UnloadResult { bool complete{true}; std::string message{}; std::size_t mappings_remaining{}; bool physical_pool_released{true}; [[nodiscard]] explicit operator bool() const noexcept { return complete; } };
+
 struct LoadResult {
     LoadError error{LoadError::None};
     std::string message{};
@@ -75,6 +78,9 @@ struct LoadResult {
     bool has_entry_point{false};
     std::size_t loaded_segments{};
     std::size_t mapped_bytes{};
+    bool rollback_complete{true};
+    std::size_t residual_mappings{};
+    bool physical_pool_retained{false};
 
     [[nodiscard]] explicit operator bool() const noexcept { return error == LoadError::None; }
 };
@@ -93,6 +99,7 @@ public:
     VitaExecutableLoader& operator=(const VitaExecutableLoader&) = delete;
 
     [[nodiscard]] LoadResult load(std::span<const std::uint8_t> file);
+    [[nodiscard]] UnloadResult unload_checked();
     void unload() noexcept;
     void initialize_cpu(Armv7Cpu& cpu) const;
 

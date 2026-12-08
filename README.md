@@ -65,7 +65,7 @@ See docs/VARIABLE_IMPORT_AND_HLE_STAGE6B.md.
 - Tracks process lifecycle records and per-thread ARM CPU contexts.
 - Adds cooperative instruction scheduling and non-blocking mutex, semaphore and event-flag state machines.
 - Adds a module manager that loads, parses, resolves, links, tracks module dependencies and guards provider unload.
-- Delegates module_start/module_stop execution to an explicit guest-entry callback.
+- The legacy module manager still exposes an explicit entry callback for external callers; Stage 8B's boot pipeline invokes module_start through an actual temporary guest ARM CPU context and the registered HLE dispatcher.
 
 See docs/KERNEL_RUNTIME_STAGE6C.md.
 
@@ -156,3 +156,24 @@ Extend this project in small testable increments. Do not claim console/game comp
 - Extends the ARM interpreter with MOVW/MOVT, which are required by the generated import veneer.
 
 This is not yet a game-ready kernel. Variable imports (which use separate relocation-reference records), TLS, HLE NID implementations, module lifecycle, thread/process services, GXM GPU rendering, audio/input and Android integration remain unsupported. Unresolved strong imports stop linking; unresolved weak function imports are left at their original module stubs. The import patcher never fabricates HLE addresses.
+
+## Stage 8A — Application discovery and metadata validation
+
+- Discovers already-extracted Vita application directories containing sce_sys/param.sfo.
+- Parses bounded Vita PARAM.SFO/PSF metadata and validates TITLE, TITLE_ID, CATEGORY, optional APP_VER and BOOT_FILE.
+- Uses eboot.bin only when BOOT_FILE is absent; validates canonical paths, rejects traversal/symlink escapes, and checks metadata/executable file limits.
+- Does not unpack VPK/PKG archives or infer missing metadata.
+
+See docs/APPLICATION_DISCOVERY_STAGE8A.md.
+
+## Stage 8B — Bounded homebrew game boot pipeline
+
+- Adds a validated boot state machine from application discovery through ELF loading, process bookkeeping, stack allocation, dependency resolution, main-thread creation, optional guest module_start, guest entry execution, exit and checked cleanup.
+- Supports a plain ARM ELF32 standalone process image when sce_module_info is absent.
+- When SCE module metadata exists, parses imports and resolves them against caller-supplied, already-loaded providers and the verified HLE registry. Missing strong imports stop boot with library/symbol NIDs.
+- Runs module initialization and the finite homebrew smoke-test entry using guest ARM CPU instructions, real User memory permissions and registered SVC/HLE dispatch. An instruction budget prevents unbounded test runs.
+- Records boot stage, structured error, application identity, module/library/NID context, guest address and rollback status.
+
+See docs/GAME_BOOT_PIPELINE_STAGE8B.md.
+
+The Stage 8B pipeline currently targets a finite homebrew smoke test rather than an indefinite interactive game loop. It supports one active process at a time because all processes still share the existing VirtualMemory; address_space_isolated remains false. System-module bootstrap is not automatic: providers must already be loaded/mapped and supplied by the caller. Module startup arguments/environment, Thumb SVC-to-HLE dispatch, and encrypted retail SELF decryption are not implemented.

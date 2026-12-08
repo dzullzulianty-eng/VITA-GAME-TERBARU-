@@ -807,7 +807,7 @@ const char* load_error_name(LoadError error) noexcept {
     case LoadError::InvalidSelfHeader: return "invalid-self-header";
     case LoadError::UnsupportedSelfVersion: return "unsupported-self-version";
     case LoadError::UnsupportedSelfType: return "unsupported-self-type";
-    case LoadError::EncryptedSelfUnsupported: return "encrypted-self-unsupported";
+    case LoadError::UnsupportedEncryptedContent: return "unsupported-encrypted-content";
     case LoadError::CompressedSelfUnsupported: return "compressed-self-unsupported";
     case LoadError::InvalidElfHeader: return "invalid-elf-header";
     case LoadError::UnsupportedArchitecture: return "unsupported-architecture";
@@ -868,10 +868,50 @@ LoadResult VitaExecutableLoader::load(std::span<const std::uint8_t> file) {
     }
 
     std::vector<LoadedSegmentInfo> loaded_segments;
+    auto rollback_load = [&](LoadError error, std::string message) -> LoadResult {
+        bool rollback_complete = true;
+        for (std::size_t index = loaded_segments.size(); index > 0U; --index) {
+            const std::size_t segment_index = index - 1U;
+            const auto& segment = loaded_segments[segment_index];
+            try {
+                virtual_memory_.unmap(segment.virtual_base, segment.mapped_size);
+                loaded_segments.erase(loaded_segments.begin() + static_cast<std::ptrdiff_t>(segment_index));
+            } catch (const std::exception& cleanup_error) {
+                rollback_complete = false;
+                message += "; VM rollback failed: ";
+                message += cleanup_error.what();
+            } catch (...) {
+                rollback_complete = false;
+                message += "; VM rollback failed with an unknown error";
+            }
+        }
+        segments_ = std::move(loaded_segments);
+        mapped_bytes_ = 0U;
+        for (const auto& segment : segments_) mapped_bytes_ += segment.mapped_size;
+        if (segments_.empty() && pool_created_) {
+            try {
+                physical_memory_.remove_region(config_.physical_pool_base);
+                pool_created_ = false;
+            } catch (const std::exception& cleanup_error) {
+                rollback_complete = false;
+                message += "; physical pool rollback failed: ";
+                message += cleanup_error.what();
+            } catch (...) {
+                rollback_complete = false;
+                message += "; physical pool rollback failed with an unknown error";
+            }
+        }
+        loaded_ = !rollback_complete || pool_created_ || !segments_.empty();
+        LoadResult result = failure(error, std::move(message));
+        result.rollback_complete = rollback_complete;
+        result.residual_mappings = segments_.size();
+        result.physical_pool_retained = pool_created_;
+        result.mapped_bytes = mapped_bytes_;
+        return result;
+    };
     try {
         loaded_segments.reserve(parsed.load_segments.size());
         std::uint64_t physical_cursor = 0U;
-
         for (const ProgramSegment& segment : parsed.load_segments) {
             const std::uint32_t virtual_base = segment.virtual_address & ~kPageMask;
             const std::uint32_t in_page_offset = segment.virtual_address - virtual_base;
@@ -884,74 +924,35 @@ LoadResult VitaExecutableLoader::load(std::span<const std::uint8_t> file) {
             const auto mapped_size = static_cast<std::uint32_t>(mapped_size_64);
             const auto physical_base = static_cast<std::uint32_t>(
                 static_cast<std::uint64_t>(config_.physical_pool_base) + physical_cursor);
-
             const PagePermissions permissions = decode_permissions(segment.flags);
             virtual_memory_.map(virtual_base, physical_base, mapped_size, permissions,
                                 MappingSize::SmallPage4KiB);
-
-            LoadedSegmentInfo info{
+            loaded_segments.push_back(LoadedSegmentInfo{
                 virtual_base, physical_base, mapped_size, segment.virtual_address,
                 segment.memory_size, segment.file_size, segment.flags, segment.segment_index
-            };
-            loaded_segments.push_back(info);
-
-            // Copy the fully materialized segment image after relocation. contents includes
-            // the zero-initialized BSS tail, so relocations into BSS are also preserved.
+            });
             const std::uint32_t destination = physical_base + in_page_offset;
             if (segment.contents.size() != segment.memory_size) {
                 throw ParseFailure{LoadError::InvalidLoadSegment,
                                    "Materialized PT_LOAD contents do not match p_memsz"};
             }
-            for (std::uint32_t byte = 0U; byte < segment.memory_size; ++byte)
+            for (std::uint32_t byte = 0U; byte < segment.memory_size; ++byte) {
                 physical_memory_.write8(destination + byte, segment.contents[byte]);
-
+            }
             physical_cursor += mapped_size_64;
         }
     } catch (const ParseFailure& error) {
-        for (auto it = loaded_segments.rbegin(); it != loaded_segments.rend(); ++it) {
-            try { virtual_memory_.unmap(it->virtual_base, it->mapped_size); } catch (...) {}
-        }
-        if (pool_created_) {
-            try { physical_memory_.remove_region(config_.physical_pool_base); } catch (...) {}
-            pool_created_ = false;
-        }
-        return failure(error.error, error.message);
+        return rollback_load(error.error, error.message);
     } catch (const MemoryFault& error) {
-        for (auto it = loaded_segments.rbegin(); it != loaded_segments.rend(); ++it) {
-            try { virtual_memory_.unmap(it->virtual_base, it->mapped_size); } catch (...) {}
-        }
-        if (pool_created_) {
-            try { physical_memory_.remove_region(config_.physical_pool_base); } catch (...) {}
-            pool_created_ = false;
-        }
-        return failure(LoadError::MemoryAccessFailure, error.what());
+        return rollback_load(LoadError::MemoryAccessFailure, error.what());
     } catch (const std::invalid_argument& error) {
-        for (auto it = loaded_segments.rbegin(); it != loaded_segments.rend(); ++it) {
-            try { virtual_memory_.unmap(it->virtual_base, it->mapped_size); } catch (...) {}
-        }
-        if (pool_created_) {
-            try { physical_memory_.remove_region(config_.physical_pool_base); } catch (...) {}
-            pool_created_ = false;
-        }
-        return failure(LoadError::VirtualMappingConflict, error.what());
+        return rollback_load(LoadError::VirtualMappingConflict, error.what());
     } catch (const std::bad_alloc&) {
-        for (auto it = loaded_segments.rbegin(); it != loaded_segments.rend(); ++it) {
-            try { virtual_memory_.unmap(it->virtual_base, it->mapped_size); } catch (...) {}
-        }
-        if (pool_created_) {
-            try { physical_memory_.remove_region(config_.physical_pool_base); } catch (...) {}
-            pool_created_ = false;
-        }
-        return failure(LoadError::OutOfMemory, "Host allocation failed while mapping executable segments");
+        return rollback_load(LoadError::OutOfMemory, "Host allocation failed while mapping executable segments");
     } catch (const std::exception& error) {
-        for (auto it = loaded_segments.rbegin(); it != loaded_segments.rend(); ++it) {
-            try { virtual_memory_.unmap(it->virtual_base, it->mapped_size); } catch (...) {}
-        }
-        if (pool_created_) {
-            try { physical_memory_.remove_region(config_.physical_pool_base); } catch (...) {}
-            pool_created_ = false;
-        }
-        return failure(LoadError::MemoryAccessFailure, error.what());
+        return rollback_load(LoadError::MemoryAccessFailure, error.what());
+    } catch (...) {
+        return rollback_load(LoadError::MemoryAccessFailure, "Unknown failure while mapping executable segments");
     }
 
     segments_ = std::move(loaded_segments);
@@ -976,25 +977,70 @@ LoadResult VitaExecutableLoader::load(std::span<const std::uint8_t> file) {
     return result;
 }
 
-void VitaExecutableLoader::unload() noexcept {
-    if (loaded_ || !segments_.empty()) {
-        for (auto it = segments_.rbegin(); it != segments_.rend(); ++it) {
-            try { virtual_memory_.unmap(it->virtual_base, it->mapped_size); } catch (...) {}
+UnloadResult VitaExecutableLoader::unload_checked() {
+    UnloadResult result;
+    result.physical_pool_released = !pool_created_;
+    std::vector<LoadedSegmentInfo> remaining;
+    try {
+        remaining.reserve(segments_.size());
+    } catch (const std::bad_alloc&) {
+        result.complete = false;
+        result.message = "Could not allocate cleanup bookkeeping; mappings were left untouched";
+        result.mappings_remaining = segments_.size();
+        return result;
+    }
+    for (auto it = segments_.rbegin(); it != segments_.rend(); ++it) {
+        try {
+            virtual_memory_.unmap(it->virtual_base, it->mapped_size);
+        } catch (const std::exception& error) {
+            remaining.push_back(*it);
+            if (result.message.empty()) result.message = error.what();
+            result.complete = false;
+        } catch (...) {
+            remaining.push_back(*it);
+            if (result.message.empty()) result.message = "Unknown VM unmap failure";
+            result.complete = false;
         }
     }
-    segments_.clear();
-    if (pool_created_) {
-        try { physical_memory_.remove_region(config_.physical_pool_base); } catch (...) {}
-    }
-    pool_created_ = false;
-    loaded_ = false;
-    entry_point_ = 0U;
-    module_info_address_ = 0U;
-    thumb_entry_ = false;
-    has_entry_point_ = false;
+    std::reverse(remaining.begin(), remaining.end());
+    segments_ = std::move(remaining);
+    result.mappings_remaining = segments_.size();
     mapped_bytes_ = 0U;
-    elf_type_ = 0U;
-    format_ = ExecutableFormat::Elf32;
+    for (const auto& segment : segments_) mapped_bytes_ += segment.mapped_size;
+    if (segments_.empty() && pool_created_) {
+        try {
+            physical_memory_.remove_region(config_.physical_pool_base);
+            pool_created_ = false;
+            result.physical_pool_released = true;
+        } catch (const std::exception& error) {
+            result.complete = false;
+            result.message += result.message.empty() ? error.what() :
+                std::string("; physical pool release failed: ") + error.what();
+        } catch (...) {
+            result.complete = false;
+            result.message += "; physical pool release failed with an unknown error";
+        }
+    } else if (pool_created_) {
+        result.physical_pool_released = false;
+        result.complete = false;
+    }
+    if (result.complete) {
+        loaded_ = false;
+        entry_point_ = 0U;
+        module_info_address_ = 0U;
+        thumb_entry_ = false;
+        has_entry_point_ = false;
+        mapped_bytes_ = 0U;
+        elf_type_ = 0U;
+        format_ = ExecutableFormat::Elf32;
+    } else {
+        loaded_ = true;
+    }
+    return result;
+}
+
+void VitaExecutableLoader::unload() noexcept {
+    try { (void)unload_checked(); } catch (...) {}
 }
 
 void VitaExecutableLoader::initialize_cpu(Armv7Cpu& cpu) const {
