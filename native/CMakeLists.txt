@@ -5,6 +5,7 @@ add_library(vitabru_armv7 STATIC
     src/armv7/module_linker.cpp
     src/armv7/import_patcher.cpp
     src/armv7/hle_registry.cpp
+    src/armv7/kernel_runtime.cpp
     src/armv7/cpu.cpp
     src/armv7/arm.cpp
     src/armv7/thumb.cpp
@@ -75,4 +76,14 @@ if(VITABRU_BUILD_TESTS AND NOT ANDROID)
         target_compile_options(vitabru_import_patcher_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME vitabru_import_patcher_tests COMMAND vitabru_import_patcher_tests)
+
+    add_executable(vitabru_kernel_runtime_tests tests/kernel_runtime_tests.cpp)
+    target_link_libraries(vitabru_kernel_runtime_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_kernel_runtime_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vitabru_kernel_runtime_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(vitabru_kernel_runtime_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME vitabru_kernel_runtime_tests COMMAND vitabru_kernel_runtime_tests)
 endif()
