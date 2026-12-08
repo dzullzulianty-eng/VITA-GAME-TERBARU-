@@ -23,8 +23,6 @@ public:
     void set_cpsr_value(std::uint32_t value);
     [[nodiscard]] std::optional<std::uint32_t> spsr_value() const noexcept;
     void set_spsr_value(std::uint32_t value);
-    // Completes an exception handler by restoring the banked SPSR and LR.
-    [[nodiscard]] bool exception_return() noexcept;
     [[nodiscard]] CpuMode mode() const noexcept;
     [[nodiscard]] bool thumb_state() const noexcept { return (cpsr_ & cpsr::T) != 0U; }
     [[nodiscard]] bool halted() const noexcept { return halted_; }
