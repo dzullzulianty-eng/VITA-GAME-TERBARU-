@@ -133,7 +133,7 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
         const unsigned rd = (opcode >> 8U) & 7U;
         const std::uint32_t address = ((pc_ + 2U) & ~3U) + ((opcode & 0xFFU) << 2U);
         if (!check_data_alignment(address, 4U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; }
-        registers_[rd] = memory_.read32(address); return StepStatus::Executed;
+        registers_[rd] = memory_.read32(address, memory_privilege()); return StepStatus::Executed;
     }
     // Register-offset loads/stores: STR, STRH, STRB, LDRSB, LDR, LDRH, LDRB, LDRSH.
     if ((opcode & 0xF000U) == 0x5000U) {
@@ -144,14 +144,14 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
             result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken;
         }
         switch (operation) {
-        case 0U: memory_.write32(address, value); break;
-        case 1U: if (!check_data_alignment(address, 2U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; } memory_.write16(address, static_cast<std::uint16_t>(value)); break;
-        case 2U: memory_.write8(address, static_cast<std::uint8_t>(value)); break;
-        case 3U: registers_[rd] = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(memory_.read8(address)))); break;
-        case 4U: if (!check_data_alignment(address, 4U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; } registers_[rd] = memory_.read32(address); break;
-        case 5U: if (!check_data_alignment(address, 2U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; } registers_[rd] = memory_.read16(address); break;
-        case 6U: registers_[rd] = memory_.read8(address); break;
-        case 7U: if (!check_data_alignment(address, 2U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; } registers_[rd] = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(memory_.read16(address)))); break;
+        case 0U: memory_.write32(address, value, memory_privilege()); break;
+        case 1U: if (!check_data_alignment(address, 2U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; } memory_.write16(address, static_cast<std::uint16_t>(value), memory_privilege()); break;
+        case 2U: memory_.write8(address, static_cast<std::uint8_t>(value), memory_privilege()); break;
+        case 3U: registers_[rd] = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(memory_.read8(address, memory_privilege())))); break;
+        case 4U: if (!check_data_alignment(address, 4U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; } registers_[rd] = memory_.read32(address, memory_privilege()); break;
+        case 5U: if (!check_data_alignment(address, 2U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; } registers_[rd] = memory_.read16(address, memory_privilege()); break;
+        case 6U: registers_[rd] = memory_.read8(address, memory_privilege()); break;
+        case 7U: if (!check_data_alignment(address, 2U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; } registers_[rd] = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(memory_.read16(address, memory_privilege())))); break;
         }
         return StepStatus::Executed;
     }
@@ -161,9 +161,9 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
         const unsigned offset5 = (opcode >> 6U) & 31U, rn = (opcode >> 3U) & 7U, rd = opcode & 7U;
         const std::uint32_t address = registers_[rn] + (byte ? offset5 : (offset5 << 2U));
         if (!byte && !check_data_alignment(address, 4U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; }
-        if (load) registers_[rd] = byte ? memory_.read8(address) : memory_.read32(address);
-        else if (byte) memory_.write8(address, static_cast<std::uint8_t>(registers_[rd]));
-        else memory_.write32(address, registers_[rd]);
+        if (load) registers_[rd] = byte ? memory_.read8(address, memory_privilege()) : memory_.read32(address, memory_privilege());
+        else if (byte) memory_.write8(address, static_cast<std::uint8_t>(registers_[rd]), memory_privilege());
+        else memory_.write32(address, registers_[rd], memory_privilege());
         return StepStatus::Executed;
     }
     // Immediate-offset halfword loads/stores.
@@ -172,8 +172,8 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
         const unsigned offset5 = (opcode >> 6U) & 31U, rn = (opcode >> 3U) & 7U, rd = opcode & 7U;
         const std::uint32_t address = registers_[rn] + (offset5 << 1U);
         if (!check_data_alignment(address, 2U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; }
-        if (load) registers_[rd] = memory_.read16(address);
-        else memory_.write16(address, static_cast<std::uint16_t>(registers_[rd]));
+        if (load) registers_[rd] = memory_.read16(address, memory_privilege());
+        else memory_.write16(address, static_cast<std::uint16_t>(registers_[rd]), memory_privilege());
         return StepStatus::Executed;
     }
     // SP-relative LDR/STR.
@@ -181,7 +181,7 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
         const bool load = (opcode & (1U << 11U)) != 0U; const unsigned rd = (opcode >> 8U) & 7U;
         const std::uint32_t address = registers_[13] + ((opcode & 0xFFU) << 2U);
         if (!check_data_alignment(address, 4U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; }
-        if (load) registers_[rd] = memory_.read32(address); else memory_.write32(address, registers_[rd]);
+        if (load) registers_[rd] = memory_.read32(address, memory_privilege()); else memory_.write32(address, registers_[rd], memory_privilege());
         return StepStatus::Executed;
     }
     // ADR and ADD Rd,SP,#imm.
@@ -205,13 +205,13 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
         if (!check_data_alignment(registers_[13], 4U, current_address, result)) { result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken; }
         if (!pop) {
             std::uint32_t address = registers_[13] - (count * 4U);
-            for (unsigned reg = 0U; reg < 8U; ++reg) if ((low_list & (1U << reg)) != 0U) { memory_.write32(address, registers_[reg]); address += 4U; }
-            if (extra) memory_.write32(address, registers_[14]);
+            for (unsigned reg = 0U; reg < 8U; ++reg) if ((low_list & (1U << reg)) != 0U) { memory_.write32(address, registers_[reg], memory_privilege()); address += 4U; }
+            if (extra) memory_.write32(address, registers_[14], memory_privilege());
             registers_[13] -= count * 4U;
         } else {
             std::uint32_t address = registers_[13], loaded_pc = 0U;
-            for (unsigned reg = 0U; reg < 8U; ++reg) if ((low_list & (1U << reg)) != 0U) { registers_[reg] = memory_.read32(address); address += 4U; }
-            if (extra) { loaded_pc = memory_.read32(address); address += 4U; }
+            for (unsigned reg = 0U; reg < 8U; ++reg) if ((low_list & (1U << reg)) != 0U) { registers_[reg] = memory_.read32(address, memory_privilege()); address += 4U; }
+            if (extra) { loaded_pc = memory_.read32(address, memory_privilege()); address += 4U; }
             registers_[13] += count * 4U; if (extra) write_pc(loaded_pc, true);
         }
         return StepStatus::Executed;
@@ -227,7 +227,7 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
         std::uint32_t address = base;
         for (unsigned reg = 0U; reg < 8U; ++reg) {
             if ((list & (1U << reg)) == 0U) continue;
-            if (load) registers_[reg] = memory_.read32(address); else memory_.write32(address, registers_[reg]);
+            if (load) registers_[reg] = memory_.read32(address, memory_privilege()); else memory_.write32(address, registers_[reg], memory_privilege());
             address += 4U;
         }
         if (!load || (list & (1U << rn)) == 0U) registers_[rn] = base + count * 4U;
