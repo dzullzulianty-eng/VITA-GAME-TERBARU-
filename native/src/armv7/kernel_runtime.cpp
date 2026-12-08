@@ -1,0 +1,287 @@
+#include "vitabru/armv7/kernel_runtime.hpp"
+#include <algorithm>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <utility>
+
+namespace vitabru::armv7 {
+namespace {
+constexpr std::uint64_t kEnd32=std::uint64_t{1}<<32U;
+constexpr std::uint64_t kPage=kArmv7SmallPageSize;
+std::uint64_t aligned_size(std::size_t n){
+ if(!n||static_cast<std::uint64_t>(n)>std::numeric_limits<std::uint64_t>::max()-(kPage-1U))
+  throw std::invalid_argument("Invalid memory block size");
+ return (static_cast<std::uint64_t>(n)+kPage-1U)&~(kPage-1U);
+}
+std::uint8_t physical_perms(const PagePermissions& p){
+ std::uint8_t v=0;if(p.read)v|=PhysicalMemory::Read;if(p.write)v|=PhysicalMemory::Write;if(p.execute)v|=PhysicalMemory::Execute;return v;
+}
+KernelRuntimeResult kr(KernelRuntimeError e,std::string m){return {e,std::move(m)};}
+KernelMemoryResult km(KernelRuntimeError e,std::string m){KernelMemoryResult r;r.error=e;r.message=std::move(m);return r;}
+}
+const char* kernel_runtime_error_name(KernelRuntimeError e) noexcept{
+ switch(e){
+ case KernelRuntimeError::None:return "none";case KernelRuntimeError::InvalidArgument:return "invalid-argument";
+ case KernelRuntimeError::InvalidHandle:return "invalid-handle";case KernelRuntimeError::OutOfMemory:return "out-of-memory";
+ case KernelRuntimeError::AddressSpaceExhausted:return "address-space-exhausted";case KernelRuntimeError::MappingFailure:return "mapping-failure";
+ case KernelRuntimeError::PermissionFailure:return "permission-failure";case KernelRuntimeError::ObjectBusy:return "object-busy";
+ case KernelRuntimeError::ObjectNotOwned:return "object-not-owned";case KernelRuntimeError::WouldBlock:return "would-block";
+ case KernelRuntimeError::Overflow:return "overflow";case KernelRuntimeError::InvalidState:return "invalid-state";
+ case KernelRuntimeError::ProcessNotFound:return "process-not-found";case KernelRuntimeError::ThreadNotFound:return "thread-not-found";
+ case KernelRuntimeError::ModuleNotFound:return "module-not-found";case KernelRuntimeError::ModuleParseFailure:return "module-parse-failure";
+ case KernelRuntimeError::ImportResolutionFailure:return "import-resolution-failure";case KernelRuntimeError::ImportPatchFailure:return "import-patch-failure";
+ case KernelRuntimeError::DependencyBusy:return "dependency-busy";case KernelRuntimeError::EntryInvokerMissing:return "entry-invoker-missing";
+ case KernelRuntimeError::GuestExecutionFault:return "guest-execution-fault";
+ }return "unknown";
+}
+
+// Mapped block allocator.
+KernelMemoryManager::KernelMemoryManager(PhysicalMemory& p,VirtualMemory& v,std::uint32_t pb,std::uint64_t ps,std::uint32_t vb,std::uint64_t vs)
+ :physical_(p),virtual_memory_(v),physical_allocator_(pb,ps),virtual_allocator_(vb,vs){}
+KernelMemoryResult KernelMemoryManager::allocate(std::size_t size,PagePermissions perms,PhysicalMemoryKind kind,std::string name){
+ if(!size||!perms.valid())return km(KernelRuntimeError::InvalidArgument,"A non-zero size and valid permissions are required");
+ std::uint32_t pa=0,va=0;bool pr=false,vr=false,region=false,mapped=false;std::size_t amount=0;
+ try{
+  const auto n=aligned_size(size);if(n>std::numeric_limits<std::uint32_t>::max()||n>std::numeric_limits<std::size_t>::max())return km(KernelRuntimeError::InvalidArgument,"Aligned size exceeds 32-bit guest limit");
+  amount=static_cast<std::size_t>(n);pa=physical_allocator_.allocate(n,kArmv7SmallPageSize);pr=true;va=virtual_allocator_.allocate(n,kArmv7SmallPageSize);vr=true;
+  physical_.add_region(pa,amount,kind,physical_perms(perms),name.empty()?"VITA BRU kernel block":std::move(name));region=true;
+  virtual_memory_.map(va,pa,amount,perms,MappingSize::SmallPage4KiB);mapped=true;
+  if(!next_handle_)throw std::overflow_error("Kernel memory handle space exhausted");
+  KernelMemoryBlock b{next_handle_++,va,pa,static_cast<std::uint32_t>(amount),kind,perms};
+  blocks_.emplace(b.handle,b);KernelMemoryResult r;r.block=b;return r;
+ }catch(const std::bad_alloc&){
+  try{if(mapped)virtual_memory_.unmap(va,amount);}catch(...){}try{if(region)physical_.remove_region(pa);}catch(...){}
+  try{if(vr)virtual_allocator_.release(va);}catch(...){}try{if(pr)physical_allocator_.release(pa);}catch(...){}
+  return km(KernelRuntimeError::OutOfMemory,"Physical or virtual arena is exhausted");
+ }catch(const std::exception& e){
+  try{if(mapped)virtual_memory_.unmap(va,amount);}catch(...){}try{if(region)physical_.remove_region(pa);}catch(...){}
+  try{if(vr)virtual_allocator_.release(va);}catch(...){}try{if(pr)physical_allocator_.release(pa);}catch(...){}
+  return km(KernelRuntimeError::MappingFailure,e.what());
+ }
+}
+KernelRuntimeResult KernelMemoryManager::release(std::uint32_t h){
+ auto it=blocks_.find(h);if(it==blocks_.end())return kr(KernelRuntimeError::InvalidHandle,"Unknown memory block handle");
+ const auto b=it->second;
+ try{
+  virtual_memory_.unmap(b.virtual_base,b.size);
+  try{physical_.remove_region(b.physical_base);}catch(...){
+   try{virtual_memory_.map(b.virtual_base,b.physical_base,b.size,b.permissions,MappingSize::SmallPage4KiB);}catch(...){}
+   throw;
+  }
+  virtual_allocator_.release(b.virtual_base);physical_allocator_.release(b.physical_base);blocks_.erase(it);return {};
+ }catch(const std::exception& e){return kr(KernelRuntimeError::MappingFailure,e.what());}
+}
+std::optional<KernelMemoryBlock> KernelMemoryManager::find(std::uint32_t h)const{
+ auto it=blocks_.find(h);return it==blocks_.end()?std::nullopt:std::optional<KernelMemoryBlock>{it->second};
+}
+
+// Process bookkeeping. This first runtime uses one shared VM, not isolated address spaces.
+KernelProcessResult KernelProcessTable::create(std::string name,std::uint32_t module){
+ if(name.empty())return {KernelRuntimeError::InvalidArgument,"Process name is empty",0};
+ if(!next_id_)return {KernelRuntimeError::Overflow,"Process ID space exhausted",0};
+ try{auto id=next_id_++;processes_.emplace(id,KernelProcessInfo{id,std::move(name),module,KernelProcessState::Created,0});return {KernelRuntimeError::None,{},id};}
+ catch(const std::bad_alloc&){return {KernelRuntimeError::OutOfMemory,"Process record allocation failed",0};}
+}
+KernelRuntimeResult KernelProcessTable::mark_running(std::uint32_t id){
+ auto i=processes_.find(id);if(i==processes_.end())return kr(KernelRuntimeError::ProcessNotFound,"Unknown process");
+ if(i->second.state!=KernelProcessState::Created)return kr(KernelRuntimeError::InvalidState,"Process is not in Created state");
+ i->second.state=KernelProcessState::Running;return {};
+}
+KernelRuntimeResult KernelProcessTable::exit(std::uint32_t id,std::int32_t code){
+ auto i=processes_.find(id);if(i==processes_.end())return kr(KernelRuntimeError::ProcessNotFound,"Unknown process");
+ if(i->second.state==KernelProcessState::Exited||i->second.state==KernelProcessState::Faulted)return kr(KernelRuntimeError::InvalidState,"Process already stopped");
+ i->second.state=KernelProcessState::Exited;i->second.exit_code=code;return {};
+}
+KernelRuntimeResult KernelProcessTable::fault(std::uint32_t id){
+ auto i=processes_.find(id);if(i==processes_.end())return kr(KernelRuntimeError::ProcessNotFound,"Unknown process");
+ i->second.state=KernelProcessState::Faulted;return {};
+}
+std::optional<KernelProcessInfo> KernelProcessTable::find(std::uint32_t id)const{
+ auto i=processes_.find(id);return i==processes_.end()?std::nullopt:std::optional<KernelProcessInfo>{i->second};
+}
+
+// Cooperative ARM thread manager. One host CPU context is retained per guest thread.
+KernelThreadManager::KernelThreadManager(VirtualMemory& m,const SceHleRegistry& h):memory_(m),hle_registry_(h){}
+KernelThreadResult KernelThreadManager::create(std::uint32_t pid,std::string name,std::uint32_t entry,std::uint32_t stack,std::uint32_t stack_size,std::uint8_t priority){
+ if(!pid||name.empty()||stack_size<0x100U||(stack&7U)||static_cast<std::uint64_t>(stack)+stack_size>kEnd32)
+  return {KernelRuntimeError::InvalidArgument,"Invalid thread name, process or stack range",0};
+ const auto start=entry&~1U;
+ try{(void)memory_.translate(start,MemoryAccess::Execute,MemoryPrivilege::User);
+  (void)memory_.translate(stack,MemoryAccess::Write,MemoryPrivilege::User);
+  (void)memory_.translate(stack+stack_size-1U,MemoryAccess::Write,MemoryPrivilege::User);
+ }catch(const std::exception& e){return {KernelRuntimeError::PermissionFailure,e.what(),0};}
+ if(!next_id_)return {KernelRuntimeError::Overflow,"Thread ID space exhausted",0};
+ try{
+  auto cpu=std::make_unique<Armv7Cpu>(memory_);cpu->reset(start,(entry&1U)!=0U);
+  cpu->set_cpsr_value((cpu->cpsr_value()&~cpsr::ModeMask)|mode_bits(CpuMode::User));
+  cpu->set_register(13U,(stack+stack_size)&~7U);cpu->set_register(14U,0U);
+  const auto id=next_id_++;ThreadRecord r;r.info={id,pid,std::move(name),priority,KernelThreadState::Ready,entry,stack,stack_size,0,CpuException::None};r.cpu=std::move(cpu);
+  threads_.emplace(id,std::move(r));return {KernelRuntimeError::None,{},id};
+ }catch(const std::bad_alloc&){return {KernelRuntimeError::OutOfMemory,"Thread context allocation failed",0};}
+ catch(const std::exception& e){return {KernelRuntimeError::InvalidArgument,e.what(),0};}
+}
+KernelRuntimeResult KernelThreadManager::suspend(std::uint32_t id){
+ auto i=threads_.find(id);if(i==threads_.end())return kr(KernelRuntimeError::ThreadNotFound,"Unknown thread");
+ if(i->second.info.state!=KernelThreadState::Ready)return kr(KernelRuntimeError::InvalidState,"Only Ready threads can be suspended");
+ i->second.info.state=KernelThreadState::Suspended;return {};
+}
+KernelRuntimeResult KernelThreadManager::resume(std::uint32_t id){
+ auto i=threads_.find(id);if(i==threads_.end())return kr(KernelRuntimeError::ThreadNotFound,"Unknown thread");
+ if(i->second.info.state!=KernelThreadState::Suspended)return kr(KernelRuntimeError::InvalidState,"Thread is not Suspended");
+ i->second.info.state=KernelThreadState::Ready;return {};
+}
+KernelRuntimeResult KernelThreadManager::terminate(std::uint32_t id){
+ auto i=threads_.find(id);if(i==threads_.end())return kr(KernelRuntimeError::ThreadNotFound,"Unknown thread");
+ if(i->second.info.state==KernelThreadState::Terminated)return kr(KernelRuntimeError::InvalidState,"Thread already terminated");
+ i->second.info.state=KernelThreadState::Terminated;i->second.cpu->set_halted(true);return {};
+}
+KernelThreadStepResult KernelThreadManager::step(std::uint32_t id){
+ auto i=threads_.find(id);if(i==threads_.end())return {KernelRuntimeError::ThreadNotFound,"Unknown thread",{},false};
+ auto& t=i->second;if(t.info.state!=KernelThreadState::Ready&&t.info.state!=KernelThreadState::Running)
+  return {KernelRuntimeError::InvalidState,"Thread is not runnable",{},false};
+ t.info.state=KernelThreadState::Running;const auto cpu_step=t.cpu->step();t.info.instruction_count=t.cpu->instruction_count();t.info.last_exception=cpu_step.exception;
+ bool dispatched=false;
+ if(cpu_step.status==StepStatus::ExceptionTaken&&cpu_step.exception==CpuException::SupervisorCall){
+  const auto h=hle_registry_.dispatch(*t.cpu,memory_,cpu_step);dispatched=h.handled&&t.cpu->mode()!=CpuMode::Supervisor;
+  if(!dispatched){t.info.state=KernelThreadState::Faulted;return {KernelRuntimeError::GuestExecutionFault,h.message.empty()?"Unhandled SVC trap":h.message,cpu_step,false};}
+ }else if(cpu_step.status==StepStatus::ExceptionTaken){
+  t.info.state=KernelThreadState::Faulted;return {KernelRuntimeError::GuestExecutionFault,cpu_step.detail.empty()?exception_name(cpu_step.exception):cpu_step.detail,cpu_step,false};
+ }
+ t.info.state=KernelThreadState::Ready;return {KernelRuntimeError::None,{},cpu_step,dispatched};
+}
+KernelSchedulerResult KernelThreadManager::run_round_robin(std::size_t budget){
+ KernelSchedulerResult out;if(!budget){out.error=KernelRuntimeError::InvalidArgument;out.message="Instruction budget is zero";return out;}
+ while(out.instructions_executed<budget){
+  std::vector<std::uint32_t> ready;try{for(const auto& [id,t]:threads_)if(t.info.state==KernelThreadState::Ready)ready.push_back(id);}
+  catch(const std::bad_alloc&){out.error=KernelRuntimeError::OutOfMemory;out.message="Run queue allocation failed";return out;}
+  if(ready.empty())break;
+  std::sort(ready.begin(),ready.end(),[&](auto a,auto b){const auto& x=threads_.at(a).info;const auto& y=threads_.at(b).info;return x.priority==y.priority?a<b:x.priority<y.priority;});
+  const auto index=next_schedule_index_%ready.size();next_schedule_index_=(index+1U)%ready.size();
+  const auto step_result=step(ready[index]);if(step_result.error==KernelRuntimeError::GuestExecutionFault){++out.threads_faulted;++out.instructions_executed;}
+  else if(step_result.error==KernelRuntimeError::None)++out.instructions_executed;
+  else{out.error=step_result.error;out.message=step_result.message;return out;}
+ }
+ return out;
+}
+std::optional<KernelThreadInfo> KernelThreadManager::find(std::uint32_t id)const{
+ auto i=threads_.find(id);return i==threads_.end()?std::nullopt:std::optional<KernelThreadInfo>{i->second.info};
+}
+
+// Immediate, non-blocking mutex/semaphore/event-flag operations.
+std::uint32_t KernelSyncManager::create(Object o){if(!next_id_)throw std::overflow_error("Sync object IDs exhausted");auto id=next_id_++;objects_.emplace(id,o);return id;}
+KernelSyncResult KernelSyncManager::create_mutex(){try{return {KernelSyncStatus::Acquired,create(Object{Kind::Mutex}),0};}catch(...){return {KernelSyncStatus::Overflow,0,0};}}
+KernelSyncResult KernelSyncManager::try_lock_mutex(std::uint32_t h,std::uint32_t tid){
+ auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::Mutex||!tid)return {KernelSyncStatus::InvalidHandle,h,0};
+ if(i->second.owner)return {KernelSyncStatus::WouldBlock,h,0};i->second.owner=tid;return {KernelSyncStatus::Acquired,h,0};
+}
+KernelSyncResult KernelSyncManager::unlock_mutex(std::uint32_t h,std::uint32_t tid){
+ auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::Mutex)return {KernelSyncStatus::InvalidHandle,h,0};
+ if(!tid||i->second.owner!=tid)return {KernelSyncStatus::NotOwner,h,0};i->second.owner=0;return {KernelSyncStatus::Released,h,0};
+}
+KernelSyncResult KernelSyncManager::create_semaphore(std::uint32_t initial,std::uint32_t maximum){
+ if(!maximum||initial>maximum)return {KernelSyncStatus::InvalidArgument,0,0};
+ try{Object o;o.kind=Kind::Semaphore;o.count=initial;o.maximum=maximum;return {KernelSyncStatus::Signaled,create(o),0};}catch(...){return {KernelSyncStatus::Overflow,0,0};}
+}
+KernelSyncResult KernelSyncManager::try_wait_semaphore(std::uint32_t h,std::uint32_t n){
+ auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::Semaphore||!n)return {KernelSyncStatus::InvalidHandle,h,0};
+ if(i->second.count<n)return {KernelSyncStatus::WouldBlock,h,0};i->second.count-=n;return {KernelSyncStatus::Acquired,h,0};
+}
+KernelSyncResult KernelSyncManager::signal_semaphore(std::uint32_t h,std::uint32_t n){
+ auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::Semaphore||!n)return {KernelSyncStatus::InvalidHandle,h,0};
+ if(n>i->second.maximum-i->second.count)return {KernelSyncStatus::Overflow,h,0};i->second.count+=n;return {KernelSyncStatus::Signaled,h,0};
+}
+KernelSyncResult KernelSyncManager::create_event_flag(std::uint32_t bits){
+ try{Object o;o.kind=Kind::EventFlag;o.bits=bits;return {KernelSyncStatus::Signaled,create(o),bits};}catch(...){return {KernelSyncStatus::Overflow,0,0};}
+}
+KernelSyncResult KernelSyncManager::set_event_flag(std::uint32_t h,std::uint32_t bits){
+ auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::EventFlag||!bits)return {KernelSyncStatus::InvalidHandle,h,0};
+ i->second.bits|=bits;return {KernelSyncStatus::Signaled,h,i->second.bits};
+}
+KernelSyncResult KernelSyncManager::clear_event_flag(std::uint32_t h,std::uint32_t mask){
+ auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::EventFlag)return {KernelSyncStatus::InvalidHandle,h,0};
+ i->second.bits&=mask;return {KernelSyncStatus::Released,h,i->second.bits};
+}
+KernelSyncResult KernelSyncManager::try_wait_event_flag(std::uint32_t h,std::uint32_t mask,bool all,bool clear){
+ auto i=objects_.find(h);if(i==objects_.end()||i->second.kind!=Kind::EventFlag||!mask)return {KernelSyncStatus::InvalidHandle,h,0};
+ const auto matched=i->second.bits&mask;const bool ok=all?matched==mask:matched!=0U;if(!ok)return {KernelSyncStatus::WouldBlock,h,i->second.bits};
+ if(clear)i->second.bits&=~matched;return {KernelSyncStatus::Satisfied,h,matched};
+}
+KernelRuntimeResult KernelSyncManager::destroy(std::uint32_t h){
+ auto i=objects_.find(h);if(i==objects_.end())return kr(KernelRuntimeError::InvalidHandle,"Unknown sync object");
+ if(i->second.kind==Kind::Mutex&&i->second.owner)return kr(KernelRuntimeError::ObjectBusy,"Mutex is still owned");
+ objects_.erase(i);return {};
+}
+
+// Module metadata -> provider linking -> imports. A module start/stop callback must
+// execute guest code; this manager never calls a host function pretending to be a guest entry.
+SceModuleManager::SceModuleManager(PhysicalMemory& p,VirtualMemory& m,const SceHleRegistry& h):physical_(p),memory_(m),hle_registry_(h){}
+std::optional<std::pair<std::uint32_t,bool>> SceModuleManager::resolve_entry(std::uint32_t encoded,std::span<const LoadedSegmentInfo> segments){
+ if(!encoded)return std::nullopt;const auto index=static_cast<std::uint8_t>(encoded>>30U);const auto offset=encoded&0x3FFFFFFFU;
+ auto it=std::find_if(segments.begin(),segments.end(),[index](const auto& s){return s.segment_index==index;});
+ if(it==segments.end()||offset>=it->memory_size)return std::nullopt;
+ const std::uint64_t va=static_cast<std::uint64_t>(it->segment_virtual_address)+offset;if(va>=kEnd32)return std::nullopt;
+ const auto address=static_cast<std::uint32_t>(va);return std::pair<std::uint32_t,bool>{address&~1U,(address&1U)!=0U};
+}
+KernelModuleResult SceModuleManager::load(std::string name,std::span<const std::uint8_t> file,ExecutableLoaderConfig config){
+ if(name.empty()||file.empty())return {KernelRuntimeError::InvalidArgument,"Module name or file is empty",0};
+ if(!next_id_)return {KernelRuntimeError::Overflow,"Module ID space exhausted",0};
+ try{
+  auto loader=std::make_unique<VitaExecutableLoader>(physical_,memory_,config);const auto lr=loader->load(file);
+  if(!lr)return {KernelRuntimeError::ModuleParseFailure,lr.message,0};
+  if(!loader->module_info_address()){loader->unload();return {KernelRuntimeError::ModuleParseFailure,"Image has no SCE module_info",0};}
+  const auto parsed=SceModuleLinker::parse(memory_,loader->module_info_address(),loader->segments());
+  if(!parsed){loader->unload();return {KernelRuntimeError::ModuleParseFailure,parsed.message,0};}
+  std::vector<SceModuleImage> providers;std::vector<std::uint32_t> provider_ids;providers.reserve(modules_.size());provider_ids.reserve(modules_.size());
+  for(const auto& [id,m]:modules_){providers.push_back(m.image);provider_ids.push_back(id);}
+  const auto plan=SceModuleLinker::resolve_imports(parsed.image,providers);
+  if(plan.error!=ModuleLinkError::None){loader->unload();return {KernelRuntimeError::ImportResolutionFailure,plan.message,0};}
+  const auto patch=SceImportPatcher::apply(memory_,plan,{},&hle_registry_);
+  if(!patch){loader->unload();return {KernelRuntimeError::ImportPatchFailure,patch.message,0};}
+  std::vector<std::uint32_t> deps;
+  for(const auto& b:plan.resolved)for(std::size_t p=0;p<providers.size();++p){
+   bool match=false;for(const auto& lib:providers[p].exports){
+    if(lib.library_nid!=b.library_nid||lib.name!=b.library_name||lib.version<b.library_version)continue;
+    const auto& symbols=b.kind==ImportedSymbolKind::Function?lib.functions:lib.variables;
+    for(const auto& s:symbols)if(s.nid==b.symbol_nid&&s.address==b.target_address){match=true;break;}
+    if(match)break;
+   }
+   if(match)deps.push_back(provider_ids[p]);
+  }
+  std::sort(deps.begin(),deps.end());deps.erase(std::unique(deps.begin(),deps.end()),deps.end());
+  const auto start=resolve_entry(parsed.image.info.module_start,loader->segments());
+  const auto stop=resolve_entry(parsed.image.info.module_stop,loader->segments());
+  const auto id=next_id_++;KernelModuleInfo info;
+  info.id=id;info.name=std::move(name);info.state=KernelModuleState::Loaded;
+  info.module_start=start?start->first:0;info.module_stop=stop?stop->first:0;
+  info.thumb_start=start?start->second:false;info.thumb_stop=stop?stop->second:false;info.dependencies=std::move(deps);
+  ModuleRecord record;record.info=info;record.image=parsed.image;record.loader=std::move(loader);modules_.emplace(id,std::move(record));
+  return {KernelRuntimeError::None,{},id};
+ }catch(const std::bad_alloc&){return {KernelRuntimeError::OutOfMemory,"Host memory allocation failed loading module",0};}
+ catch(const std::exception& e){return {KernelRuntimeError::ModuleParseFailure,e.what(),0};}
+}
+KernelRuntimeResult SceModuleManager::start(std::uint32_t id,const ModuleEntryInvoker& invoke){
+ auto i=modules_.find(id);if(i==modules_.end())return kr(KernelRuntimeError::ModuleNotFound,"Unknown module");
+ if(i->second.info.state!=KernelModuleState::Loaded&&i->second.info.state!=KernelModuleState::Stopped)return kr(KernelRuntimeError::InvalidState,"Module is not startable");
+ if(i->second.info.module_start){if(!invoke)return kr(KernelRuntimeError::EntryInvokerMissing,"Guest module-start invoker is required");
+  if(!invoke(i->second.info.module_start,i->second.info.thumb_start)){i->second.info.state=KernelModuleState::Failed;return kr(KernelRuntimeError::GuestExecutionFault,"module_start guest invocation failed");}}
+ i->second.info.state=KernelModuleState::Started;return {};
+}
+KernelRuntimeResult SceModuleManager::stop(std::uint32_t id,const ModuleEntryInvoker& invoke){
+ auto i=modules_.find(id);if(i==modules_.end())return kr(KernelRuntimeError::ModuleNotFound,"Unknown module");
+ if(i->second.info.state!=KernelModuleState::Started)return kr(KernelRuntimeError::InvalidState,"Module is not Started");
+ if(i->second.info.module_stop){if(!invoke)return kr(KernelRuntimeError::EntryInvokerMissing,"Guest module-stop invoker is required");
+  if(!invoke(i->second.info.module_stop,i->second.info.thumb_stop))return kr(KernelRuntimeError::GuestExecutionFault,"module_stop guest invocation failed");}
+ i->second.info.state=KernelModuleState::Stopped;return {};
+}
+KernelRuntimeResult SceModuleManager::unload(std::uint32_t id){
+ auto i=modules_.find(id);if(i==modules_.end())return kr(KernelRuntimeError::ModuleNotFound,"Unknown module");
+ if(i->second.info.state==KernelModuleState::Started)return kr(KernelRuntimeError::InvalidState,"Stop module before unloading");
+ for(const auto& [other,m]:modules_)if(other!=id&&std::find(m.info.dependencies.begin(),m.info.dependencies.end(),id)!=m.info.dependencies.end())
+  return kr(KernelRuntimeError::DependencyBusy,"Another loaded module still depends on this provider");
+ i->second.loader->unload();modules_.erase(i);return {};
+}
+std::optional<KernelModuleInfo> SceModuleManager::find(std::uint32_t id)const{
+ auto i=modules_.find(id);return i==modules_.end()?std::nullopt:std::optional<KernelModuleInfo>{i->second.info};
+}
+} // namespace vitabru::armv7
