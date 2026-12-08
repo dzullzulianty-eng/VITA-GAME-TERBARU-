@@ -30,8 +30,11 @@ Each resolved function import is patched to a 3-word ARM stub:
 - `BX ip`.
 
 The target pointer's low bit is preserved, allowing `BX` to select ARM or
-Thumb state. The patcher verifies target execute permission, stub alignment,
-stub readability/executability, duplicate stub addresses and address overflow.
+Thumb state. Both the target and all three stub words must be executable with
+`MemoryPrivilege::User`, not merely from privileged kernel mode. The patcher
+also verifies stub alignment, readability, duplicate stub addresses and
+address overflow. This catches kernel-only code addresses that would otherwise
+cause a user-process prefetch abort.
 
 ## Transaction and memory permissions
 
@@ -70,7 +73,9 @@ with compiled blocks.
 
 The new native suite checks ARM MOVW/MOVT/BX execution, a resolved ARM stub
 branching to a Thumb target, weak/strong unresolved policy, variable-import
-rejection, invalid target and stub rejection, duplicate stub detection, and
-restoration of earlier page permissions when a later page cannot be made
-writable. The existing CPU, memory, loader and module-linker suites remain
-enabled as regression coverage.
+rejection, invalid target and stub rejection, kernel-only target/stub rejection,
+duplicate stub detection, and restoration of earlier page permissions when a
+later page cannot be made writable. The workflow runs all six CTest suites
+both normally and under AddressSanitizer plus UndefinedBehaviorSanitizer. The
+existing CPU, memory, loader and module-linker suites remain enabled as
+regression coverage.
