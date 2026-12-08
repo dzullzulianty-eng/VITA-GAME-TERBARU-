@@ -45,6 +45,7 @@ struct ProgramSegment {
     std::uint32_t memory_size{};
     std::uint32_t flags{};
     std::uint32_t alignment{};
+    std::uint8_t segment_index{};
     // Includes an initially zero-filled BSS tail so relocations can target any PT_LOAD bytes.
     std::vector<std::uint8_t> contents{};
 };
@@ -57,6 +58,8 @@ struct ParsedImage {
     ExecutableFormat format{ExecutableFormat::Elf32};
     std::uint16_t elf_type{};
     std::uint32_t entry{};
+    std::uint32_t module_info_address{};
+    bool has_entry_point{true};
     bool relocatable{false};
     std::vector<ProgramSegment> load_segments{};
 };
@@ -532,6 +535,10 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
         throw ParseFailure{LoadError::UnsupportedElfType,
                            "Only ET_EXEC, ET_SCE_EXEC and ET_SCE_RELEXEC images are accepted"};
     }
+    if (elf_type == kEtSceExec && program_count > 5U) {
+        throw ParseFailure{LoadError::InvalidProgramHeaderTable,
+                           "Vita ET_SCE_EXEC supports at most five program headers"};
+    }
     if (relocatable &&
         (program_count > 8U || (config.relocatable_base & kPageMask) != 0U ||
          config.relocatable_base == 0U)) {
@@ -583,6 +590,7 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
         const std::uint32_t p_type = read_u32(file, ph);
         const std::uint32_t p_offset = read_u32(file, ph + 0x04U);
         const std::uint32_t p_vaddr = read_u32(file, ph + 0x08U);
+        const std::uint32_t p_paddr = read_u32(file, ph + 0x0CU);
         const std::uint32_t p_filesz = read_u32(file, ph + 0x10U);
 
         if (p_type == kPtSceRela) {
@@ -608,12 +616,13 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
         }
         if (p_type != kPtLoad) continue;
         ++load_header_count;
-        if (relocatable && load_header_count > 3U) {
+        if ((relocatable || elf_type == kEtSceExec) && load_header_count > 3U) {
             throw ParseFailure{LoadError::InvalidProgramHeaderTable,
-                               "Vita ET_SCE_RELEXEC supports at most three PT_LOAD segments"};
+                               "Vita SCE executable formats support at most three PT_LOAD segments"};
         }
 
         ProgramSegment segment;
+        segment.segment_index = static_cast<std::uint8_t>(load_header_count - 1U);
         const std::uint64_t relocated_vaddr = relocatable
             ? static_cast<std::uint64_t>(config.relocatable_base) + p_vaddr
             : p_vaddr;
@@ -664,6 +673,19 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
                                "Aggregate PT_LOAD memory size exceeds the configured image budget"};
         }
         segment.contents.assign(segment.memory_size, 0U);
+        if (elf_type == kEtSceExec && load_header_count == 1U) {
+            if (p_paddr < p_offset) {
+                throw ParseFailure{LoadError::InvalidElfHeader,
+                                   "ET_SCE_EXEC module-info p_paddr precedes its PT_LOAD file offset"};
+            }
+            const std::uint64_t module_info_offset = static_cast<std::uint64_t>(p_paddr) - p_offset;
+            if (module_info_offset + 0x5CU > segment.memory_size) {
+                throw ParseFailure{LoadError::InvalidElfHeader,
+                                   "ET_SCE_EXEC module-info structure is outside the first PT_LOAD segment"};
+            }
+            parsed.module_info_address = static_cast<std::uint32_t>(
+                static_cast<std::uint64_t>(segment.virtual_address) + module_info_offset);
+        }
         const std::vector<std::uint8_t> payload = extract_segment_payload(
             file, is_self, segment_info_offset, i, p_offset, segment.file_size,
             self_file_size_bound, self_header_length);
@@ -698,11 +720,15 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
             static_cast<std::uint64_t>(module_info_offset) + kModuleStartOffset + 4U > module_segment.contents.size()) {
             throw ParseFailure{LoadError::InvalidElfHeader, "sce_module_info record is truncated or outside its PT_LOAD segment"};
         }
+        parsed.module_info_address = static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(module_segment.virtual_address) + module_info_offset);
         const std::uint32_t module_start =
             read_u32(std::span<const std::uint8_t>(module_segment.contents.data(), module_segment.contents.size()),
                      module_info_offset + kModuleStartOffset);
-        if (module_start == 0U)
-            throw ParseFailure{LoadError::EntryPointNotExecutable, "sce_module_info.module_start is zero"};
+        if (module_start == 0U) {
+            // Shared PRX modules may export libraries without a module_start entry.
+            parsed.has_entry_point = false;
+        } else {
         const std::uint32_t start_segment_index = module_start >> 30U;
         const std::uint32_t start_offset = module_start & 0x3FFFFFFFU;
         if (start_segment_index != module_segment_index) {
@@ -719,9 +745,10 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
         if (resolved_entry > std::numeric_limits<std::uint32_t>::max())
             throw ParseFailure{LoadError::EntryPointNotExecutable, "Resolved module_start overflows the guest address space"};
         parsed.entry = static_cast<std::uint32_t>(resolved_entry);
+        }
     }
 
-    if ((parsed.entry & 1U) == 0U && (parsed.entry & 3U) != 0U)
+    if (parsed.has_entry_point && (parsed.entry & 1U) == 0U && (parsed.entry & 3U) != 0U)
         throw ParseFailure{LoadError::InvalidElfHeader, "ARM-state ELF entry point is not word-aligned"};
 
     std::uint64_t total_mapped = 0U;
@@ -745,14 +772,14 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
             throw ParseFailure{LoadError::ImageTooLarge, "Mapped PT_LOAD image exceeds configured memory budget"};
 
         const std::uint64_t segment_end = static_cast<std::uint64_t>(segment.virtual_address) + segment.memory_size;
-        if ((segment.flags & kPfExecute) != 0U &&
+        if (parsed.has_entry_point && (segment.flags & kPfExecute) != 0U &&
             entry_address >= segment.virtual_address &&
             static_cast<std::uint64_t>(entry_address) < segment_end) {
             entry_is_executable = true;
         }
     }
 
-    if (!entry_is_executable)
+    if (parsed.has_entry_point && !entry_is_executable)
         throw ParseFailure{LoadError::EntryPointNotExecutable, "ELF entry point is not inside an executable PT_LOAD segment"};
 
     std::sort(parsed.load_segments.begin(), parsed.load_segments.end(),
@@ -866,7 +893,7 @@ LoadResult VitaExecutableLoader::load(std::span<const std::uint8_t> file) {
 
             LoadedSegmentInfo info{
                 virtual_base, physical_base, mapped_size, segment.virtual_address,
-                segment.memory_size, segment.file_size, segment.flags
+                segment.memory_size, segment.file_size, segment.flags, segment.segment_index
             };
             loaded_segments.push_back(info);
 
@@ -930,8 +957,10 @@ LoadResult VitaExecutableLoader::load(std::span<const std::uint8_t> file) {
     }
 
     segments_ = std::move(loaded_segments);
-    entry_point_ = parsed.entry & ~1U;
-    thumb_entry_ = (parsed.entry & 1U) != 0U;
+    entry_point_ = parsed.has_entry_point ? (parsed.entry & ~1U) : 0U;
+    module_info_address_ = parsed.module_info_address;
+    thumb_entry_ = parsed.has_entry_point && (parsed.entry & 1U) != 0U;
+    has_entry_point_ = parsed.has_entry_point;
     format_ = parsed.format;
     elf_type_ = parsed.elf_type;
     mapped_bytes_ = 0U;
@@ -943,6 +972,7 @@ LoadResult VitaExecutableLoader::load(std::span<const std::uint8_t> file) {
     result.elf_type = elf_type_;
     result.entry_point = entry_point_;
     result.thumb_entry = thumb_entry_;
+    result.has_entry_point = has_entry_point_;
     result.loaded_segments = segments_.size();
     result.mapped_bytes = mapped_bytes_;
     return result;
@@ -961,7 +991,9 @@ void VitaExecutableLoader::unload() noexcept {
     pool_created_ = false;
     loaded_ = false;
     entry_point_ = 0U;
+    module_info_address_ = 0U;
     thumb_entry_ = false;
+    has_entry_point_ = false;
     mapped_bytes_ = 0U;
     elf_type_ = 0U;
     format_ = ExecutableFormat::Elf32;
@@ -969,6 +1001,9 @@ void VitaExecutableLoader::unload() noexcept {
 
 void VitaExecutableLoader::initialize_cpu(Armv7Cpu& cpu) const {
     if (!loaded_) throw std::logic_error("Cannot initialize the CPU before a successful executable load");
+    if (!has_entry_point_) {
+        throw std::logic_error("This loaded SCE module has no module_start entrypoint and cannot be started as a process image");
+    }
     cpu.reset(entry_point_, thumb_entry_);
     const std::uint32_t user_cpsr =
         (cpu.cpsr_value() & ~cpsr::ModeMask) | mode_bits(CpuMode::User);
