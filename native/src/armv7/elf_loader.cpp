@@ -674,14 +674,12 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
         }
         segment.contents.assign(segment.memory_size, 0U);
         if (elf_type == kEtSceExec && load_header_count == 1U) {
-            if (p_paddr < p_offset) {
-                throw ParseFailure{LoadError::InvalidElfHeader,
-                                   "ET_SCE_EXEC module-info p_paddr precedes its PT_LOAD file offset"};
-            }
-            const std::uint64_t module_info_offset = static_cast<std::uint64_t>(p_paddr) - p_offset;
+            // vita-make-fself locates sce_module_info at input + p_offset + p_paddr.
+            // Therefore p_paddr is an offset within the first PT_LOAD file payload.
+            const std::uint64_t module_info_offset = p_paddr;
             if (module_info_offset + 0x5CU > segment.memory_size) {
                 throw ParseFailure{LoadError::InvalidElfHeader,
-                                   "ET_SCE_EXEC module-info structure is outside the first PT_LOAD segment"};
+                                   "ET_SCE_EXEC module-info p_paddr offset is outside the first PT_LOAD segment"};
             }
             parsed.module_info_address = static_cast<std::uint32_t>(
                 static_cast<std::uint64_t>(segment.virtual_address) + module_info_offset);

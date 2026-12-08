@@ -125,6 +125,7 @@ std::vector<std::uint8_t> make_fself(std::uint64_t compression = 1U,
 
     write_elf_header(file, elf_offset, elf_type, kCodeVaddr, 0x34U, 2U);
     write_phdr(file, phdr_offset, {0x1000U, kCodeVaddr, 4U, 0x1000U, 5U, 0x1000U});
+    put32(file, phdr_offset + 0x0CU, 0x100U); // p_paddr is module-info offset within PT_LOAD payload
     write_phdr(file, phdr_offset + 32U, {0x2000U, kDataVaddr, 4U, 0x1000U, 6U, 0x1000U});
 
     // SELF segment-info records contain the actual file payload offsets.
@@ -263,6 +264,7 @@ void test_fself_uses_segment_info_payload_offsets() {
     REQUIRE(static_cast<bool>(loaded));
     REQUIRE(loaded.format == ExecutableFormat::VitaSelf);
     REQUIRE(loaded.elf_type == 0xFE00U);
+    REQUIRE(loader.module_info_address() == kCodeVaddr + 0x100U);
     REQUIRE(virtual_memory.fetch32(kCodeVaddr, MemoryPrivilege::User) == kMovR0_42);
     REQUIRE(virtual_memory.read32(kDataVaddr, MemoryPrivilege::User) == 0x12345678U);
 }

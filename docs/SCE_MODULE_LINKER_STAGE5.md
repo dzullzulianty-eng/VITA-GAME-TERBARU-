@@ -7,7 +7,9 @@ parsing the module's SCE metadata and resolving imported function/variable NIDs
 against exports supplied by already loaded modules.
 
 The loader exposes the resolved `module_info_address` and stable PT_LOAD
-`segment_index` values. A relocatable PRX with `module_start == 0` can now be
+`segment_index` values. For `ET_SCE_EXEC`, the toolchain records the module-info
+byte offset in the first `PT_LOAD`'s `p_paddr`; the runtime address is therefore
+`p_vaddr + p_paddr`. For `ET_SCE_RELEXEC`, the encoded `e_entry` identifies it. A relocatable PRX with `module_start == 0` can now be
 loaded as a library provider; it is not treated as an executable process image,
 and `initialize_cpu()` rejects attempts to start it as one.
 
