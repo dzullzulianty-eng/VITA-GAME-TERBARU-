@@ -23,54 +23,72 @@ std::string fault_message(std::uint32_t address, MemoryAccess access, const std:
 } // namespace
 
 MemoryFault::MemoryFault(std::uint32_t address, MemoryAccess access, const std::string& message)
-    : std::runtime_error(fault_message(address, access, message)), address_(address), access_(access) {}
+    : MemoryFault(address, access, MemoryFaultReason::UnmappedAddress, message) {}
 
-std::uint16_t GuestMemory::read16(std::uint32_t address) const {
-    if (address > std::numeric_limits<std::uint32_t>::max() - 1U)
-        throw MemoryFault(address, MemoryAccess::Read, "16-bit access wraps the address space");
-    const auto b0 = static_cast<std::uint16_t>(read8(address));
-    const auto b1 = static_cast<std::uint16_t>(read8(address + 1U));
+MemoryFault::MemoryFault(std::uint32_t address, MemoryAccess access, MemoryFaultReason reason,
+                         const std::string& message, std::uint32_t physical_address,
+                         bool has_physical_address)
+    : std::runtime_error(fault_message(address, access, message)), address_(address), access_(access),
+      reason_(reason), physical_address_(physical_address), has_physical_address_(has_physical_address) {}
+
+namespace {
+void check_guest_span(std::uint32_t address, std::size_t size, MemoryAccess access) {
+    if (size != 0U && static_cast<std::uint64_t>(address) + size > (std::uint64_t{1} << 32U))
+        throw MemoryFault(address, access, MemoryFaultReason::AddressOverflow, "access wraps the 32-bit guest address space");
+}
+}
+std::uint8_t GuestMemory::read8(std::uint32_t address, MemoryPrivilege) const { return read8(address); }
+void GuestMemory::write8(std::uint32_t address, std::uint8_t value, MemoryPrivilege) { write8(address, value); }
+std::uint8_t GuestMemory::fetch8(std::uint32_t address, MemoryPrivilege) const { return fetch8(address); }
+
+std::uint16_t GuestMemory::read16(std::uint32_t address) const { return read16(address, MemoryPrivilege::Kernel); }
+std::uint32_t GuestMemory::read32(std::uint32_t address) const { return read32(address, MemoryPrivilege::Kernel); }
+std::uint16_t GuestMemory::fetch16(std::uint32_t address) const { return fetch16(address, MemoryPrivilege::Kernel); }
+std::uint32_t GuestMemory::fetch32(std::uint32_t address) const { return fetch32(address, MemoryPrivilege::Kernel); }
+void GuestMemory::write16(std::uint32_t address, std::uint16_t value) { write16(address, value, MemoryPrivilege::Kernel); }
+void GuestMemory::write32(std::uint32_t address, std::uint32_t value) { write32(address, value, MemoryPrivilege::Kernel); }
+
+std::uint16_t GuestMemory::read16(std::uint32_t address, MemoryPrivilege privilege) const {
+    check_guest_span(address, 2U, MemoryAccess::Read);
+    const auto b0 = static_cast<std::uint16_t>(read8(address, privilege));
+    const auto b1 = static_cast<std::uint16_t>(read8(address + 1U, privilege));
     return static_cast<std::uint16_t>(b0 | (b1 << 8U));
 }
-std::uint32_t GuestMemory::read32(std::uint32_t address) const {
-    if (address > std::numeric_limits<std::uint32_t>::max() - 3U)
-        throw MemoryFault(address, MemoryAccess::Read, "32-bit access wraps the address space");
-    const auto b0 = static_cast<std::uint32_t>(read8(address));
-    const auto b1 = static_cast<std::uint32_t>(read8(address + 1U));
-    const auto b2 = static_cast<std::uint32_t>(read8(address + 2U));
-    const auto b3 = static_cast<std::uint32_t>(read8(address + 3U));
+std::uint32_t GuestMemory::read32(std::uint32_t address, MemoryPrivilege privilege) const {
+    check_guest_span(address, 4U, MemoryAccess::Read);
+    const auto b0 = static_cast<std::uint32_t>(read8(address, privilege));
+    const auto b1 = static_cast<std::uint32_t>(read8(address + 1U, privilege));
+    const auto b2 = static_cast<std::uint32_t>(read8(address + 2U, privilege));
+    const auto b3 = static_cast<std::uint32_t>(read8(address + 3U, privilege));
     return b0 | (b1 << 8U) | (b2 << 16U) | (b3 << 24U);
 }
-std::uint16_t GuestMemory::fetch16(std::uint32_t address) const {
-    if (address > std::numeric_limits<std::uint32_t>::max() - 1U)
-        throw MemoryFault(address, MemoryAccess::Execute, "16-bit instruction fetch wraps the address space");
-    const auto b0 = static_cast<std::uint16_t>(fetch8(address));
-    const auto b1 = static_cast<std::uint16_t>(fetch8(address + 1U));
+std::uint16_t GuestMemory::fetch16(std::uint32_t address, MemoryPrivilege privilege) const {
+    check_guest_span(address, 2U, MemoryAccess::Execute);
+    const auto b0 = static_cast<std::uint16_t>(fetch8(address, privilege));
+    const auto b1 = static_cast<std::uint16_t>(fetch8(address + 1U, privilege));
     return static_cast<std::uint16_t>(b0 | (b1 << 8U));
 }
-std::uint32_t GuestMemory::fetch32(std::uint32_t address) const {
-    if (address > std::numeric_limits<std::uint32_t>::max() - 3U)
-        throw MemoryFault(address, MemoryAccess::Execute, "32-bit instruction fetch wraps the address space");
-    const auto b0 = static_cast<std::uint32_t>(fetch8(address));
-    const auto b1 = static_cast<std::uint32_t>(fetch8(address + 1U));
-    const auto b2 = static_cast<std::uint32_t>(fetch8(address + 2U));
-    const auto b3 = static_cast<std::uint32_t>(fetch8(address + 3U));
+std::uint32_t GuestMemory::fetch32(std::uint32_t address, MemoryPrivilege privilege) const {
+    check_guest_span(address, 4U, MemoryAccess::Execute);
+    const auto b0 = static_cast<std::uint32_t>(fetch8(address, privilege));
+    const auto b1 = static_cast<std::uint32_t>(fetch8(address + 1U, privilege));
+    const auto b2 = static_cast<std::uint32_t>(fetch8(address + 2U, privilege));
+    const auto b3 = static_cast<std::uint32_t>(fetch8(address + 3U, privilege));
     return b0 | (b1 << 8U) | (b2 << 16U) | (b3 << 24U);
 }
-void GuestMemory::write16(std::uint32_t address, std::uint16_t value) {
-    if (address > std::numeric_limits<std::uint32_t>::max() - 1U)
-        throw MemoryFault(address, MemoryAccess::Write, "16-bit access wraps the address space");
-    write8(address, static_cast<std::uint8_t>(value & 0xFFU));
-    write8(address + 1U, static_cast<std::uint8_t>((value >> 8U) & 0xFFU));
+void GuestMemory::write16(std::uint32_t address, std::uint16_t value, MemoryPrivilege privilege) {
+    check_guest_span(address, 2U, MemoryAccess::Write);
+    write8(address, static_cast<std::uint8_t>(value & 0xFFU), privilege);
+    write8(address + 1U, static_cast<std::uint8_t>((value >> 8U) & 0xFFU), privilege);
 }
-void GuestMemory::write32(std::uint32_t address, std::uint32_t value) {
-    if (address > std::numeric_limits<std::uint32_t>::max() - 3U)
-        throw MemoryFault(address, MemoryAccess::Write, "32-bit access wraps the address space");
-    write8(address, static_cast<std::uint8_t>(value & 0xFFU));
-    write8(address + 1U, static_cast<std::uint8_t>((value >> 8U) & 0xFFU));
-    write8(address + 2U, static_cast<std::uint8_t>((value >> 16U) & 0xFFU));
-    write8(address + 3U, static_cast<std::uint8_t>((value >> 24U) & 0xFFU));
+void GuestMemory::write32(std::uint32_t address, std::uint32_t value, MemoryPrivilege privilege) {
+    check_guest_span(address, 4U, MemoryAccess::Write);
+    write8(address, static_cast<std::uint8_t>(value & 0xFFU), privilege);
+    write8(address + 1U, static_cast<std::uint8_t>((value >> 8U) & 0xFFU), privilege);
+    write8(address + 2U, static_cast<std::uint8_t>((value >> 16U) & 0xFFU), privilege);
+    write8(address + 3U, static_cast<std::uint8_t>((value >> 24U) & 0xFFU), privilege);
 }
+
 std::uint8_t AddressSpace::permission_for(MemoryAccess access) noexcept {
     switch (access) {
     case MemoryAccess::Read: return Read;
