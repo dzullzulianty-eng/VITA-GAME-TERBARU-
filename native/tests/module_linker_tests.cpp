@@ -232,13 +232,17 @@ void test_missing_strong_imports_are_reported_not_fabricated() {
 
 void test_missing_weak_imports_do_not_block_link_plan() {
     TestMemory memory;
-    const SceModuleImage importer = parse_importer(memory, true);
+    SceModuleImage importer = parse_importer(memory, true);
+    // This fixture focuses on weak functions. Weak variable references still
+    // need resolution because their relocation records contain address values.
+    importer.imports[0].variables.clear();
     const ModuleResolveResult linked =
         SceModuleLinker::resolve_imports(importer, std::span<const SceModuleImage>{});
     REQUIRE(linked.error == ModuleLinkError::None);
     REQUIRE(linked.complete());
-    REQUIRE(linked.unresolved.size() == 2U);
+    REQUIRE(linked.unresolved.size() == 1U);
     REQUIRE(linked.unresolved[0].weak);
+    REQUIRE(linked.unresolved[0].kind == ImportedSymbolKind::Function);
 }
 
 void test_parse_compact_import_record() {
