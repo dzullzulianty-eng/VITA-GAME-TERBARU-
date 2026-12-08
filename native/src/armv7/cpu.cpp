@@ -210,6 +210,18 @@ void Armv7Cpu::switch_mode(CpuMode next_mode) noexcept {
     load_sp_lr(next_mode);
     cpsr_ = (cpsr_ & ~cpsr::ModeMask) | mode_bits(next_mode);
 }
+bool Armv7Cpu::exception_return() noexcept {
+    const CpuMode current_mode = mode();
+    if (!mode_has_spsr(current_mode)) return false;
+    const std::uint32_t saved_cpsr = spsr_[spsr_index(current_mode)];
+    if (!decode_mode(saved_cpsr).has_value() ||
+        (!config_.enable_thumb && (saved_cpsr & cpsr::T) != 0U)) return false;
+    const std::uint32_t return_address = registers_[14U];
+    set_cpsr_value(saved_cpsr);
+    pc_ = thumb_state() ? (return_address & ~1U) : (return_address & ~3U);
+    return true;
+}
+
 bool Armv7Cpu::restore_cpsr_from_spsr() {
     const std::uint32_t saved = current_spsr();
     if (!decode_mode(saved).has_value()) return false;
