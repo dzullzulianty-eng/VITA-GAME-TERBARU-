@@ -1,0 +1,22 @@
+# CMake / native build output
+/build/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+Testing/
+
+# Android / Gradle output (added by later stages)
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# Native binaries
+*.o
+*.a
+*.so
+*.dll
+*.dylib
+*.exe
