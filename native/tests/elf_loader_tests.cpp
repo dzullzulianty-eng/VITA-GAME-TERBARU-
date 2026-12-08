@@ -165,7 +165,7 @@ std::vector<std::uint8_t> make_relocatable_elf(std::uint8_t relocation_code = 2U
 
     // sce_module_info.module_start is an encoded PT_LOAD index + segment offset.
     put32(file, first_offset + 0x44U, module_start);
-    put32(file, first_offset + module_start, kMovR0_42);
+    put32(file, first_offset + 0x80U, kMovR0_42); // fixed code location; module_start is an encoded segment offset
 
     // Short record: R_ARM_ABS32; symseg 0, datseg 1, offset 0, addend 0x90.
     const std::uint32_t short_first = 1U | (0U << 4U) |
