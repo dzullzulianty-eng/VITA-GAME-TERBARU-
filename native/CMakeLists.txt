@@ -4,6 +4,7 @@ add_library(vitabru_armv7 STATIC
     src/armv7/elf_loader.cpp
     src/armv7/module_linker.cpp
     src/armv7/import_patcher.cpp
+    src/armv7/hle_registry.cpp
     src/armv7/cpu.cpp
     src/armv7/arm.cpp
     src/armv7/thumb.cpp
