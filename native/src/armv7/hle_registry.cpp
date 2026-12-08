@@ -34,11 +34,11 @@ std::optional<std::uint32_t> HleCallContext::argument_word(std::size_t index) co
         return std::nullopt;
     }
 }
-void HleCallContext::set_return_i32(std::int32_t value) const {
+void HleCallContext::set_return_i32(std::int32_t value) {
     cpu.set_register(0U, static_cast<std::uint32_t>(value));
     return_value_explicit = true;
 }
-void HleCallContext::set_return_u64(std::uint64_t value) const {
+void HleCallContext::set_return_u64(std::uint64_t value) {
     cpu.set_register(0U, static_cast<std::uint32_t>(value));
     cpu.set_register(1U, static_cast<std::uint32_t>(value >> 32U));
     return_value_explicit = true;

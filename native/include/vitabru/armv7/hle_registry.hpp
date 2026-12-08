@@ -52,8 +52,8 @@ struct HleCallContext final {
     bool return_value_explicit{false};
 
     [[nodiscard]] std::optional<std::uint32_t> argument_word(std::size_t index) const noexcept;
-    void set_return_i32(std::int32_t value) const;
-    void set_return_u64(std::uint64_t value) const;
+    void set_return_i32(std::int32_t value);
+    void set_return_u64(std::uint64_t value);
 };
 
 class SceHleRegistry final {
