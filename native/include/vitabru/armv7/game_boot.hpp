@@ -103,6 +103,7 @@ private:
  bool has_module_metadata_{false};
  std::uint32_t process_id_{};
  std::uint32_t thread_id_{};
+ std::uint32_t reported_main_thread_id_{};
  std::uint32_t stack_handle_{};
  std::uint32_t exit_code_{};
  std::size_t guest_instructions_{};

@@ -179,7 +179,7 @@ GameBootResult GameBootPipeline::result(BootError error,std::string message,bool
     out.stage=stage_;
     out.message=std::move(message);
     out.process_id=process_id_;
-    out.main_thread_id=thread_id_;
+    out.main_thread_id=reported_main_thread_id_;
     out.exit_code=exit_code_;
     out.guest_instructions=guest_instructions_;
     out.rollback_complete=rollback_complete;
@@ -195,6 +195,7 @@ bool GameBootPipeline::cleanup_resources(bool discard_process,std::string& error
             error_message+="thread cleanup: "+destroyed.message+"; ";
         } else {
             thread_id_=0U;
+    reported_main_thread_id_=0U;
         }
     }
     if(stack_memory_&&stack_handle_!=0U) {
@@ -407,6 +408,7 @@ GameBootResult GameBootPipeline::boot(const std::filesystem::path& root,const Ga
         loaded.entry_point,stack.block.virtual_base,stack.block.size,config.main_thread_priority);
     if(!created)return fail(BootError::MainThreadCreationFailure,created.message,application_.title);
     thread_id_=created.thread_id;
+    reported_main_thread_id_=thread_id_;
     const auto assigned=processes_.set_main_thread(process_id_,thread_id_);
     if(!assigned)return fail(BootError::MainThreadCreationFailure,assigned.message);
 
