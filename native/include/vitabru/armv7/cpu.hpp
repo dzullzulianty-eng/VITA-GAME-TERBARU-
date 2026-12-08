@@ -17,6 +17,8 @@ public:
     [[nodiscard]] StepResult step();
 
     [[nodiscard]] std::uint32_t register_value(unsigned index) const;
+    // Reads the User/System register bank while handling an exception in privileged mode.
+    [[nodiscard]] std::uint32_t user_register_value(unsigned index) const;
     void set_register(unsigned index, std::uint32_t value);
     [[nodiscard]] std::uint32_t pc() const noexcept { return pc_; }
     [[nodiscard]] std::uint32_t cpsr_value() const noexcept { return cpsr_; }

@@ -107,6 +107,8 @@ public:
  [[nodiscard]]KernelRuntimeResult stop(std::uint32_t,const ModuleEntryInvoker&);
  [[nodiscard]]KernelRuntimeResult unload(std::uint32_t);
  [[nodiscard]]std::optional<KernelModuleInfo> find(std::uint32_t)const;
+ // Borrowed pointer; valid until the module is unloaded.
+ [[nodiscard]]const SceModuleImage* loaded_image(std::uint32_t)const noexcept;
  [[nodiscard]]std::size_t size()const noexcept{return modules_.size();}
 private:
  struct ModuleRecord{KernelModuleInfo info{};SceModuleImage image{};std::unique_ptr<VitaExecutableLoader> loader{};};
