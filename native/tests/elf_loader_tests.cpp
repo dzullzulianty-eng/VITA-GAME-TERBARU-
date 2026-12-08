@@ -144,12 +144,12 @@ std::vector<std::uint8_t> make_fself(std::uint64_t compression = 1U,
 
 
 std::vector<std::uint8_t> make_relocatable_elf(std::uint8_t relocation_code = 2U,
-                                               std::uint32_t relocation_offset = 0x1000U) {
+                                               std::uint32_t relocation_offset = 0x1000U,
+                                               std::uint32_t module_start = 0x80U) {
     constexpr std::uint32_t first_offset = 0x1000U;
     constexpr std::uint32_t second_offset = 0x2000U;
     constexpr std::uint32_t rela_offset = 0x3000U;
     constexpr std::uint32_t module_info_offset = 0U;
-    constexpr std::uint32_t module_start = 0x80U;
     std::vector<std::uint8_t> file(0x3014U, 0U);
     write_elf_header(file, 0U, 0xFE04U, module_info_offset, 52U, 3U);
 
@@ -396,6 +396,17 @@ void test_relocatable_vita_elf_applies_short_and_long_records() {
     REQUIRE(vm.fetch32(result.entry_point, MemoryPrivilege::User) == kMovR0_42);
 }
 
+void test_module_start_must_match_module_info_segment() {
+    PhysicalMemory physical; VirtualMemory vm(physical);
+    auto cfg = config(); cfg.relocatable_base = 0x81000000U;
+    VitaExecutableLoader loader(physical, vm, cfg);
+    auto velf = make_relocatable_elf(2U, 0x1000U, 0x40000080U);
+    const LoadResult result = loader.load(velf);
+    REQUIRE(result.error == LoadError::EntryPointNotExecutable);
+    REQUIRE(physical.region_count() == 0U);
+    REQUIRE(vm.mapping_count() == 0U);
+}
+
 void test_relocation_target_bounds_fail_transactionally() {
     PhysicalMemory physical; VirtualMemory vm(physical);
     auto cfg = config(); cfg.relocatable_base = 0x81000000U;
@@ -525,13 +536,13 @@ void test_mapping_failure_rolls_back_only_loader_resources() {
     physical.add_region(0x40000000U, 0x1000U, PhysicalMemoryKind::MainRam,
                         PhysicalMemory::ReadWriteExecute, "existing mapping");
     VirtualMemory virtual_memory(physical);
-    virtual_memory.map(kCodeVaddr, 0x40000000U, 0x1000U, PagePermissions::user_rx());
+    virtual_memory.map(kDataVaddr, 0x40000000U, 0x1000U, PagePermissions::user_rx());
     VitaExecutableLoader loader(physical, virtual_memory, config());
     const LoadResult result = loader.load(make_elf());
     REQUIRE(result.error == LoadError::VirtualMappingConflict);
     REQUIRE(physical.region_count() == 1U); // original region remains; image pool was rolled back
-    REQUIRE(virtual_memory.is_mapped(kCodeVaddr, MemoryAccess::Execute, MemoryPrivilege::User));
-    REQUIRE(!virtual_memory.is_mapped(kDataVaddr, MemoryAccess::Read, MemoryPrivilege::User));
+    REQUIRE(!virtual_memory.is_mapped(kCodeVaddr, MemoryAccess::Execute, MemoryPrivilege::User));
+    REQUIRE(virtual_memory.is_mapped(kDataVaddr, MemoryAccess::Read, MemoryPrivilege::User));
 }
 
 void test_physical_pool_overlap_is_reported() {
@@ -590,6 +601,7 @@ int main() {
         {"truncated compressed FSELF rollback", test_truncated_compressed_fself_stream_rolls_back},
         {"compressed FSELF padding validation", test_compressed_fself_rejects_nonzero_alignment_padding},
         {"short and long SCE relocations", test_relocatable_vita_elf_applies_short_and_long_records},
+        {"module_start segment consistency", test_module_start_must_match_module_info_segment},
         {"relocation target bounds rollback", test_relocation_target_bounds_fail_transactionally},
         {"ARM branch relocation", test_relocatable_vita_elf_patches_arm_branch},
         {"Thumb BL relocation", test_relocatable_vita_elf_patches_thumb_bl},

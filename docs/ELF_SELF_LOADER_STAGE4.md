@@ -26,7 +26,8 @@ retail SELF decryption. It does not claim to launch commercial games.
   `0x81000000`; callers may select another non-zero 4 KiB-aligned base.
 - Resolves the module-info location from the top two bits and low 30 bits of
   `e_entry`, reads the 0x5C-byte `sce_module_info`, then resolves
-  `module_start` using the same segment-index/offset encoding.
+  `module_start` using the same segment-index/offset encoding. The module-start
+  segment index must match the segment containing the module-info structure.
 - Checks all PT_LOAD file sizes, memory sizes, virtual ranges, alignment,
   page overlap, total memory budget and final executable entrypoint.
 

@@ -705,6 +705,10 @@ void apply_sce_relocations(const std::vector<RelocationPayload>& relocation_segm
             throw ParseFailure{LoadError::EntryPointNotExecutable, "sce_module_info.module_start is zero"};
         const std::uint32_t start_segment_index = module_start >> 30U;
         const std::uint32_t start_offset = module_start & 0x3FFFFFFFU;
+        if (start_segment_index != module_segment_index) {
+            throw ParseFailure{LoadError::EntryPointNotExecutable,
+                               "module_start segment index must match the PT_LOAD segment containing sce_module_info"};
+        }
         if (start_segment_index >= parsed.load_segments.size())
             throw ParseFailure{LoadError::EntryPointNotExecutable, "module_start selects a missing PT_LOAD segment"};
         const ProgramSegment& start_segment = parsed.load_segments[start_segment_index];
