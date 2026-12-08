@@ -129,6 +129,31 @@ void test_unmapped_target_fails_before_any_stub_write() {
     REQUIRE(!memory.virtual_memory.is_mapped(kStub, MemoryAccess::Write, MemoryPrivilege::Kernel));
 }
 
+void test_kernel_only_function_target_is_rejected() {
+    TestMemory memory;
+    memory.write_physical32(kStub, 0x55555555U);
+    memory.virtual_memory.protect(kVirtualBase + 0x2000U, 0x1000U,
+                                   PagePermissions::kernel_rx());
+    const ImportPatchResult result =
+        SceImportPatcher::apply(memory.virtual_memory, resolved_function());
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(result.error == ImportPatchError::InvalidTargetAddress);
+    REQUIRE(memory.virtual_memory.read32(kStub, MemoryPrivilege::Kernel) == 0x55555555U);
+    REQUIRE(!memory.virtual_memory.is_mapped(kStub, MemoryAccess::Write, MemoryPrivilege::Kernel));
+}
+
+void test_kernel_only_import_stub_is_rejected() {
+    TestMemory memory;
+    memory.write_physical32(kStub, 0x66666666U);
+    memory.virtual_memory.protect(kVirtualBase, 0x1000U,
+                                  PagePermissions::kernel_rx());
+    const ImportPatchResult result =
+        SceImportPatcher::apply(memory.virtual_memory, resolved_function());
+    REQUIRE(!static_cast<bool>(result));
+    REQUIRE(result.error == ImportPatchError::MemoryAccessFailure);
+    REQUIRE(memory.virtual_memory.read32(kStub, MemoryPrivilege::Kernel) == 0x66666666U);
+}
+
 void test_misaligned_stub_is_rejected() {
     TestMemory memory;
     const ImportPatchResult result =
@@ -186,6 +211,8 @@ int main() {
         {"unresolved weak import", test_unresolved_weak_function_is_left_untouched},
         {"variable imports rejected", test_variable_imports_are_rejected_without_mutation},
         {"unmapped target", test_unmapped_target_fails_before_any_stub_write},
+        {"kernel-only target rejected", test_kernel_only_function_target_is_rejected},
+        {"kernel-only stub rejected", test_kernel_only_import_stub_is_rejected},
         {"misaligned stub", test_misaligned_stub_is_rejected},
         {"duplicate stub", test_duplicate_stub_addresses_are_rejected},
         {"write-enable rollback", test_write_enable_failure_restores_earlier_page_permissions},
