@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 namespace vitabru::armv7 {
 enum class KernelRuntimeError : std::uint8_t {
