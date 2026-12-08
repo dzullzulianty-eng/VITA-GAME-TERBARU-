@@ -48,6 +48,7 @@ Stage 1's CPU keeps its GuestMemory dependency. Stage 2 adds privilege-aware acc
 - CPU/GPU cache-coherency and cacheability attributes; GPU-visible shared-memory synchronization.
 - Demand paging, swap, guard pages, kernel memory-block syscalls, and per-process memory accounting.
 - Physical page allocator/free-list, DMA mapping and the real SGX543 memory interface.
+- Internal locking for concurrent CPU/GPU access. PhysicalMemory and VirtualMemory are currently single-emulation-thread components; perform map/unmap/protect/remove operations while guest execution is paused until Stage 5 adds explicit shared-memory synchronization.
 
 Do not interpret Stage 2 tests as evidence that commercial games boot. It supplies memory backing and mapping primitives required before loader, kernel/HLE, and GPU integration.
 
