@@ -70,6 +70,8 @@ public:
  [[nodiscard]] KernelThreadStepResult step(std::uint32_t);
  [[nodiscard]] KernelSchedulerResult run_round_robin(std::size_t instruction_budget);
  [[nodiscard]] std::optional<KernelThreadInfo> find(std::uint32_t)const;
+ [[nodiscard]] std::optional<std::uint32_t> guest_register(std::uint32_t,unsigned)const;
+ [[nodiscard]] std::optional<std::uint32_t> guest_pc(std::uint32_t)const;
  [[nodiscard]] std::size_t size()const noexcept{return threads_.size();}
 private:
  struct ThreadRecord{KernelThreadInfo info{};std::unique_ptr<Armv7Cpu> cpu{};};
