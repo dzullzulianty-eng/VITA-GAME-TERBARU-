@@ -168,7 +168,7 @@ KernelThreadStepResult KernelThreadManager::step(std::uint32_t id){
  t.info.state=KernelThreadState::Running;const auto cpu_step=t.cpu->step();t.info.instruction_count=t.cpu->instruction_count();t.info.last_exception=cpu_step.exception;
  bool dispatched=false;
  if(cpu_step.status==StepStatus::ExceptionTaken&&cpu_step.exception==CpuException::SupervisorCall){
-  const auto h=hle_registry_.dispatch(*t.cpu,memory_,cpu_step);dispatched=h.handled&&t.cpu->mode()!=CpuMode::Supervisor;
+  const auto h=hle_registry_.dispatch(*t.cpu,memory_,cpu_step,t.info.id,t.info.process_id);dispatched=h.handled&&t.cpu->mode()!=CpuMode::Supervisor;
   if(!dispatched){t.info.state=KernelThreadState::Faulted;return {KernelRuntimeError::GuestExecutionFault,h.message.empty()?"Unhandled SVC trap":h.message,cpu_step,false};}
  }else if(cpu_step.status==StepStatus::ExceptionTaken){
   t.info.state=KernelThreadState::Faulted;return {KernelRuntimeError::GuestExecutionFault,cpu_step.detail.empty()?exception_name(cpu_step.exception):cpu_step.detail,cpu_step,false};
@@ -363,5 +363,8 @@ KernelRuntimeResult SceModuleManager::unload(std::uint32_t id){
 }
 std::optional<KernelModuleInfo> SceModuleManager::find(std::uint32_t id)const{
  auto i=modules_.find(id);return i==modules_.end()?std::nullopt:std::optional<KernelModuleInfo>{i->second.info};
+}
+const SceModuleImage* SceModuleManager::loaded_image(std::uint32_t id)const noexcept{
+ auto i=modules_.find(id);return i==modules_.end()?nullptr:&i->second.image;
 }
 } // namespace vitabru::armv7
