@@ -58,6 +58,33 @@ void callback_failure_does_not_commit_staged_return(){
  CHECK(r.error==HleDispatchError::HandlerFailure);CHECK(!r.handled);CHECK(cpu.mode()==CpuMode::Supervisor);
  CHECK(cpu.register_value(0U)==0xAABBCCDDU);CHECK(cpu.register_value(1U)==0x55667788U);
 }
+
+void successful_64bit_result_is_returned_in_r0_r1() {
+    Fixture fixture;
+    SceHleRegistry registry;
+    const auto registration = registry.register_context_function(
+        0x1234U, "Sce64BitReturnFixture", 1U, 0xABCDEF01U,
+        [](HleCallContext& context) {
+            context.set_return_u64(0x1122334455667788ULL);
+            return 0;
+        });
+    CHECK(registration);
+    fixture.put32(svc, 0xEF000000U | registration.dispatch_token);
+
+    Armv7Cpu cpu(fixture.memory);
+    cpu.reset(svc, false);
+    cpu.set_cpsr_value((cpu.cpsr_value() & ~cpsr::ModeMask) | mode_bits(CpuMode::User));
+    cpu.set_register(13U, stack);
+
+    const auto step = cpu.step();
+    CHECK(step.status == StepStatus::ExceptionTaken);
+    const auto result = registry.dispatch(cpu, fixture.memory, step, 7U, 3U);
+    CHECK(result);
+    CHECK(cpu.register_value(0U) == 0x55667788U);
+    CHECK(cpu.register_value(1U) == 0x11223344U);
+    CHECK(cpu.mode() == CpuMode::User);
+}
+
 void stack_argument_reads_banked_user_sp(){
  Fixture f;SceHleRegistry h;auto reg=h.register_context_function(0x1234U,"SceStackFixture",1U,0x1111U,[](HleCallContext& c){auto v=c.argument_word(4U);if(!v)throw std::runtime_error("missing");return static_cast<std::int32_t>(*v+c.thread_id);});
  CHECK(reg);f.put32(svc,0xEF000000U|reg.dispatch_token);f.put32(stack,0x1234U);
@@ -73,7 +100,8 @@ int main(){
   {"firmware/module identity",provider_rejects_unknown_firmware_and_wrong_module},
   {"thread/process context propagation",thread_manager_passes_thread_and_process_ids},
   {"callback failure atomicity",callback_failure_does_not_commit_staged_return},
-  {"banked User SP argument",stack_argument_reads_banked_user_sp}
+  {"banked User SP argument",stack_argument_reads_banked_user_sp},
+  {"successful 64-bit return R0/R1",successful_64bit_result_is_returned_in_r0_r1}
  };
  unsigned passed=0;for(const auto& [name,test]:tests){try{test();++passed;std::cout<<"[PASS] "<<name<<'\n';}
  catch(const std::exception& e){std::cerr<<"[FAIL] "<<name<<": "<<e.what()<<'\n';return 1;}}
