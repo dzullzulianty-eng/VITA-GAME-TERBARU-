@@ -24,7 +24,9 @@ HleDispatchResult dispatch_fail(HleDispatchError error, std::string message) {
 std::optional<std::uint32_t> HleCallContext::argument_word(std::size_t index) const noexcept {
     try {
         if (index < 4U) return cpu.register_value(static_cast<unsigned>(index));
-        const std::uint64_t stack_offset = static_cast<std::uint64_t>(index - 4U) * 4U;
+        const std::uint64_t word_index = static_cast<std::uint64_t>(index - 4U);
+        if (word_index > std::numeric_limits<std::uint64_t>::max() / 4U) return std::nullopt;
+        const std::uint64_t stack_offset = word_index * 4U;
         const std::uint64_t address = static_cast<std::uint64_t>(cpu.user_register_value(13U)) + stack_offset;
         if (address + 4U > (std::uint64_t{1} << 32U)) return std::nullopt;
         return memory.read32(static_cast<std::uint32_t>(address), MemoryPrivilege::User);
@@ -34,10 +36,12 @@ std::optional<std::uint32_t> HleCallContext::argument_word(std::size_t index) co
 }
 void HleCallContext::set_return_i32(std::int32_t value) const {
     cpu.set_register(0U, static_cast<std::uint32_t>(value));
+    return_value_explicit = true;
 }
 void HleCallContext::set_return_u64(std::uint64_t value) const {
     cpu.set_register(0U, static_cast<std::uint32_t>(value));
     cpu.set_register(1U, static_cast<std::uint32_t>(value >> 32U));
+    return_value_explicit = true;
 }
 
 const char* hle_registry_error_name(HleRegistryError error) noexcept {
@@ -200,8 +204,8 @@ HleDispatchResult SceHleRegistry::dispatch(
     result.dispatch_token = token;
     try {
         const std::int32_t value = it->second.handler(context);
-        context.set_return_i32(value);
-        result.return_value = value;
+        if (!context.return_value_explicit) context.set_return_i32(value);
+        result.return_value = static_cast<std::int32_t>(cpu.register_value(0U));
     } catch (const std::exception& error) {
         result.error = HleDispatchError::HandlerFailure;
         result.message = error.what();

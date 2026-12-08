@@ -49,6 +49,7 @@ struct HleCallContext final {
     VirtualMemory& memory;
     std::uint32_t thread_id{};
     std::uint32_t process_id{};
+    bool return_value_explicit{false};
 
     [[nodiscard]] std::optional<std::uint32_t> argument_word(std::size_t index) const noexcept;
     void set_return_i32(std::int32_t value) const;
