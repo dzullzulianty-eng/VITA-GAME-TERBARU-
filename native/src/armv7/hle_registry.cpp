@@ -36,7 +36,7 @@ std::optional<std::uint32_t> SceHleRegistry::find_function_token(std::uint32_t l
 std::optional<std::uint32_t> SceHleRegistry::find_variable_address(std::uint32_t lib,const std::string& name,std::uint16_t minv,std::uint32_t nid)const noexcept{
  std::optional<std::uint32_t> best;std::uint16_t vbest=0;for(const auto& [key,addr]:variables_){const auto& [l,n,v,s]=key;if(l!=lib||n!=name||s!=nid||v<minv)continue;if(!best||v>vbest){best=addr;vbest=v;}else if(v==vbest)return std::nullopt;}return best;
 }
-HleDispatchResult SceHleRegistry::dispatch(Armv7Cpu& cpu,VirtualMemory& memory,const StepResult& step){
+HleDispatchResult SceHleRegistry::dispatch(Armv7Cpu& cpu,VirtualMemory& memory,const StepResult& step) const{
  if(step.status!=StepStatus::ExceptionTaken||step.exception!=CpuException::SupervisorCall)return disp_fail(HleDispatchError::NotSupervisorCall,"Expected SupervisorCall StepResult");
  if(step.instruction_size!=4U||(step.opcode&0xFF000000U)!=0xEF000000U||cpu.mode()!=CpuMode::Supervisor)return disp_fail(HleDispatchError::InvalidTrapInstruction,"Trap must be ARM SVC in Supervisor mode");
  const auto token=step.opcode&0x00FFFFFFU;const auto it=functions_by_token_.find(token);if(!token||it==functions_by_token_.end())return disp_fail(HleDispatchError::UnknownDispatchToken,"SVC token is not registered");
