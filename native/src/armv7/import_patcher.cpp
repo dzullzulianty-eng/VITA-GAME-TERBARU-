@@ -50,8 +50,13 @@ ImportPatchResult SceImportPatcher::apply(VirtualMemory& memory,const ModuleReso
   std::size_t relocation_count=0;
   funcs.reserve(plan.resolved.size()+plan.unresolved.size());
   for(const auto& b:plan.resolved){
-   if(b.kind==ImportedSymbolKind::Function)funcs.push_back({b.importing_entry_address,b.symbol_nid,b.target_address,0});
-   else {if(!b.target_address)return fail(ImportPatchError::InvalidVariableAddress,"Variable export address is zero");
+   if(b.kind==ImportedSymbolKind::Function){
+    // A verified HLE handler intentionally overrides the guest export target.
+    // Without an explicit registration, keep the resolved guest address.
+    const auto token=hle?hle->find_function_token(b.library_nid,b.library_name,b.library_version,b.symbol_nid):std::nullopt;
+    if(token)funcs.push_back({b.importing_entry_address,b.symbol_nid,0,*token});
+    else funcs.push_back({b.importing_entry_address,b.symbol_nid,b.target_address,0});
+   }else {if(!b.target_address)return fail(ImportPatchError::InvalidVariableAddress,"Variable export address is zero");
     relocation_count+=b.variable_relocations.size();vars.push_back({b.target_address,b.variable_relocations});}
   }
   for(const auto& u:plan.unresolved){

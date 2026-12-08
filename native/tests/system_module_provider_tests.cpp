@@ -1,4 +1,5 @@
 #include "vitabru/armv7/system_module_provider.hpp"
+#include "vitabru/armv7/import_patcher.hpp"
 
 #include <array>
 #include <cstdint>
@@ -87,6 +88,40 @@ void test_missing_export_is_not_fabricated() {
     REQUIRE(registry.function_count() == 0U);
 }
 
+
+void test_verified_hle_overrides_resolved_guest_export_stub() {
+    Fixture fixture;
+    SceHleRegistry registry;
+    const auto installed = SceSystemModuleProvider::install_verified_handlers(
+        "3.60", valid_module(), fixture.memory, registry);
+    REQUIRE(static_cast<bool>(installed));
+
+    constexpr std::uint32_t stub = kVa + 0x400U;
+    fixture.write32(stub, 0xE1A00000U);
+    fixture.write32(stub + 4U, 0xE1A00000U);
+    fixture.write32(stub + 8U, 0xE1A00000U);
+
+    ModuleResolveResult plan;
+    ResolvedSymbolImport resolved;
+    resolved.library_nid = 0xCAE9ACE6U;
+    resolved.symbol_nid = 0x0FB972F9U;
+    resolved.kind = ImportedSymbolKind::Function;
+    resolved.importing_entry_address = stub;
+    resolved.target_address = kVa + 0x200U; // Actual export from the parsed system module.
+    resolved.library_name = "SceLibKernel";
+    resolved.library_version = 1U;
+    plan.resolved.push_back(resolved);
+
+    const auto patched = SceImportPatcher::apply(fixture.memory, plan, {}, &registry);
+    REQUIRE(static_cast<bool>(patched));
+    REQUIRE(patched.patched_hle_functions == 1U);
+    REQUIRE(patched.patched_functions == 0U);
+    const auto token = registry.find_function_token(
+        0xCAE9ACE6U, "SceLibKernel", 1U, 0x0FB972F9U);
+    REQUIRE(token.has_value());
+    REQUIRE(fixture.memory.read32(stub, MemoryPrivilege::User) == (0xEF000000U | *token));
+}
+
 void test_hle_receives_thread_context_and_stack_arguments() {
     Fixture fixture;
     SceHleRegistry registry;
@@ -154,6 +189,7 @@ int main() {
         {"catalog binds actual export", test_catalog_binds_only_to_actual_loaded_export},
         {"firmware and module identity gate", test_unknown_firmware_and_wrong_module_are_rejected},
         {"missing export fails closed", test_missing_export_is_not_fabricated},
+        {"verified HLE overrides resolved guest export", test_verified_hle_overrides_resolved_guest_export_stub},
         {"AAPCS context and stack argument", test_hle_receives_thread_context_and_stack_arguments},
         {"AAPCS 64-bit return registers", test_explicit_64bit_return_uses_r0_r1},
         {"banked user stack pointer", test_user_stack_sp_is_read_from_banked_registers_after_svc}
