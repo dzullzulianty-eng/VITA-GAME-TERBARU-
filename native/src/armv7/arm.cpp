@@ -118,12 +118,12 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
         if (access_size == 2U && !check_data_alignment(address, 2U, current_address, result)) {
             result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken;
         }
-        if (!load) memory_.write16(address, static_cast<std::uint16_t>(read_store_register(rd, current_address)));
+        if (!load) memory_.write16(address, static_cast<std::uint16_t>(read_store_register(rd, current_address)), memory_privilege());
         else {
             std::uint32_t value = 0U;
-            if (sh == 1U) value = memory_.read16(address);
-            else if (sh == 2U) value = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(memory_.read8(address))));
-            else value = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(memory_.read16(address))));
+            if (sh == 1U) value = memory_.read16(address, memory_privilege());
+            else if (sh == 2U) value = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(memory_.read8(address, memory_privilege()))));
+            else value = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(memory_.read16(address, memory_privilege()))));
             registers_[rd] = value;
         }
         if (writeback) registers_[rn] = adjusted;
@@ -156,12 +156,12 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
             result.exception = CpuException::DataAbort; return StepStatus::ExceptionTaken;
         }
         if (load) {
-            const std::uint32_t value = byte ? memory_.read8(address) : memory_.read32(address);
+            const std::uint32_t value = byte ? memory_.read8(address, memory_privilege()) : memory_.read32(address, memory_privilege());
             if (rd == 15U) write_pc(value, true); else registers_[rd] = value;
         } else {
             const std::uint32_t value = read_store_register(rd, current_address);
-            if (byte) memory_.write8(address, static_cast<std::uint8_t>(value & 0xFFU));
-            else memory_.write32(address, value);
+            if (byte) memory_.write8(address, static_cast<std::uint8_t>(value & 0xFFU), memory_privilege());
+            else memory_.write32(address, value, memory_privilege());
         }
         if (writeback) registers_[rn] = adjusted;
         return StepStatus::Executed;
@@ -187,14 +187,14 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
         for (unsigned reg = 0U; reg < 16U; ++reg) {
             if ((list & (1U << reg)) == 0U) continue;
             if (load) {
-                const std::uint32_t value = memory_.read32(address);
+                const std::uint32_t value = memory_.read32(address, memory_privilege());
                 if (reg == 15U) loaded_pc = value;
                 else if (user_or_restore && !includes_pc) write_user_register(reg, value);
                 else registers_[reg] = value;
             } else {
                 std::uint32_t value = reg == 15U ? current_address + 12U
                     : (user_or_restore ? read_user_register(reg) : registers_[reg]);
-                memory_.write32(address, value);
+                memory_.write32(address, value, memory_privilege());
             }
             address += 4U;
         }
