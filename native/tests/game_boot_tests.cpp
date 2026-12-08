@@ -32,18 +32,19 @@ void elf_header(std::vector<std::uint8_t>&b,std::uint32_t entry,std::uint16_t ph
  put32(b,0x24,0x05000000U);put16(b,0x28,52);put16(b,0x2A,32);put16(b,0x2C,phnum);
 }
 std::vector<std::uint8_t> make_guest_elf(std::uint32_t svc_token,bool exception=false){
- std::vector<std::uint8_t>b(0x101CU,0U);constexpr std::uint32_t entry=0x81000000U;
+ std::vector<std::uint8_t>b(0x1020U,0U);constexpr std::uint32_t entry=0x81000000U;
  elf_header(b,entry,1U);
  put32(b,52,1U);put32(b,56,0x1000U);put32(b,60,entry);put32(b,64,entry);
- put32(b,68,0x1CU);put32(b,72,0x40U);put32(b,76,5U);put32(b,80,0x1000U);
+ put32(b,68,0x20U);put32(b,72,0x60U);put32(b,76,5U);put32(b,80,0x1000U);
  if(exception){put32(b,0x1000U,0xE7F000F0U);return b;}
- put32(b,0x1000U,0xEB000002U);       // BL entry+0x10
- put32(b,0x1004U,0xE1A01000U);       // MOV R1,R0 (HLE result)
- put32(b,0x1008U,0xE3A0002AU);       // MOV R0,#42 (process exit code)
- put32(b,0x100CU,0xE12FFF1EU);      // BX LR (return sentinel)
- put32(b,0x1010U,0xEF000000U|svc_token);
- put32(b,0x1014U,0xE1A0F00EU);      // MOV PC,LR (patched import stub shape)
- put32(b,0x1018U,0x2222U);
+ put32(b,0x1000U,0xE1A0400EU);      // MOV R4,LR: preserve process return sentinel
+ put32(b,0x1004U,0xEB000003U);      // BL entry+0x18: guest HLE-call subroutine
+ put32(b,0x1008U,0xE1A01000U);      // MOV R1,R0: preserve HLE return value
+ put32(b,0x100CU,0xE3A0002AU);      // MOV R0,#42: process exit code
+ put32(b,0x1010U,0xE1A0E004U);      // MOV LR,R4: restore original return sentinel
+ put32(b,0x1014U,0xE12FFF1EU);      // BX LR: return to the boot trampoline
+ put32(b,0x1018U,0xEF000000U|svc_token); // ARM SVC handled by the registered test HLE
+ put32(b,0x101CU,0xE1A0F00EU);      // MOV PC,LR: return from the guest subroutine
  return b;
 }
 void write_file(const std::filesystem::path&p,const std::vector<std::uint8_t>&bytes){
