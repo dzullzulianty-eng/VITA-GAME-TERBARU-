@@ -21,6 +21,8 @@ enum class ModuleLinkError : std::uint8_t {
     InvalidLibraryRecord,
     InvalidPointer,
     UnmappedMemory,
+    InvalidVariableRelocation,
+    UnsupportedVariableRelocation,
     ImageTooLarge,
     OutOfMemory,
 };
@@ -45,11 +47,18 @@ struct SceSymbolExport {
     std::uint32_t address{};
 };
 
+struct SceVariableRelocation {
+    std::uint32_t patch_address{};
+    std::uint8_t code{};
+    std::uint32_t addend{};
+};
+
 struct SceSymbolImport {
     std::uint32_t nid{};
-    // Function imports point to a guest code stub. Variable imports point to
-    // a guest pointer slot that the linker must eventually populate.
+    // Function import: start of a three-word ARM stub.
+    // Variable import: address of the 4-byte SCE variable-reference header.
     std::uint32_t entry_address{};
+    std::vector<SceVariableRelocation> variable_relocations{};
 };
 
 struct SceLibraryExport {
@@ -101,6 +110,9 @@ struct ResolvedSymbolImport {
     ImportedSymbolKind kind{ImportedSymbolKind::Function};
     std::uint32_t importing_entry_address{};
     std::uint32_t target_address{};
+    std::string library_name{};
+    std::uint16_t library_version{};
+    std::vector<SceVariableRelocation> variable_relocations{};
 };
 
 struct UnresolvedSymbolImport {
@@ -109,6 +121,9 @@ struct UnresolvedSymbolImport {
     ImportedSymbolKind kind{ImportedSymbolKind::Function};
     std::uint32_t importing_entry_address{};
     bool weak{false};
+    std::string library_name{};
+    std::uint16_t library_version{};
+    std::vector<SceVariableRelocation> variable_relocations{};
 };
 
 struct ModuleResolveResult {
@@ -120,12 +135,13 @@ struct ModuleResolveResult {
     [[nodiscard]] bool complete() const noexcept {
         return error == ModuleLinkError::None &&
             std::none_of(unresolved.begin(), unresolved.end(),
-                         [](const UnresolvedSymbolImport& symbol) { return !symbol.weak; });
+                         [](const UnresolvedSymbolImport& symbol) {
+                             return !symbol.weak ||
+                                 symbol.kind == ImportedSymbolKind::Variable;
+                         });
     }
 };
 
-// Stage 5 parser and read-only NID resolver. It produces a deterministic link
-// plan; it does not patch function stubs or write imported variable pointers.
 class SceModuleLinker final {
 public:
     [[nodiscard]] static ModuleParseResult parse(
