@@ -377,7 +377,8 @@ Result Runtime::begin_scene(std::uint32_t context_handle, std::uint32_t render_t
         scene.context_handle = context_handle;
         scene.render_target_handle = render_target_handle;
         scene.flags = flags;
-        scene.vertex_sync_object = vertex_sync_object_address;
+        if (vertex_sync_object_address != 0U)
+            return failure(Error::InvalidPointer, "A non-null vertex sync object is not supported by the immediate-context path");
         scene.fragment_sync_object = fragment_sync_object_address;
         scene.color_surface = color_surface_address;
         scene.depth_stencil_surface = depth_stencil_surface_address;
@@ -394,9 +395,6 @@ Result Runtime::begin_scene(std::uint32_t context_handle, std::uint32_t render_t
                 return failure(Error::InvalidValue, "Valid region maximum is outside the render target");
         }
 
-        if (vertex_sync_object_address != 0U &&
-            !validate_guest_range(vertex_sync_object_address, sizeof(std::uint32_t), MemoryAccess::Read))
-            return failure(Error::InvalidPointer, "Vertex sync-object address is not readable");
         if (fragment_sync_object_address != 0U &&
             !validate_guest_range(fragment_sync_object_address, sizeof(std::uint32_t), MemoryAccess::Read))
             return failure(Error::InvalidPointer, "Fragment sync-object address is not readable");
@@ -571,8 +569,6 @@ Result Runtime::end_scene(std::uint32_t context_handle,
          !validate_guest_range(pending_scene.color_surface, abi::kColorSurfaceSize, MemoryAccess::Read)) ||
         (pending_scene.depth_stencil_surface != 0U &&
          !validate_guest_range(pending_scene.depth_stencil_surface, abi::kDepthStencilSurfaceSize, MemoryAccess::Read)) ||
-        (pending_scene.vertex_sync_object != 0U &&
-         !validate_guest_range(pending_scene.vertex_sync_object, sizeof(std::uint32_t), MemoryAccess::Read)) ||
         (pending_scene.fragment_sync_object != 0U &&
          !validate_guest_range(pending_scene.fragment_sync_object, sizeof(std::uint32_t), MemoryAccess::Read)))
         return failure(Error::InvalidPointer, "A GXM scene resource became inaccessible before submission");

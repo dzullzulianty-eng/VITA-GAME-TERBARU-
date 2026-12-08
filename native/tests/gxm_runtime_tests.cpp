@@ -271,6 +271,24 @@ void test_backend_submission_failure_keeps_scene_open_and_skips_notifications() 
 }
 
 
+
+void test_non_null_vertex_sync_object_is_rejected_in_immediate_context_path() {
+    GuestFixture guest;
+    RecordingBackend backend;
+    Runtime runtime(guest.memory, backend);
+    initialize_runtime(guest, runtime);
+    guest.put_context_params();
+    guest.put_render_target_params();
+
+    const auto context = runtime.create_context(kVirtualBase + 0x120U);
+    const auto target = runtime.create_render_target(kVirtualBase + 0x150U);
+    CHECK(context && target);
+    const auto result = runtime.begin_scene(context.handle, target.handle, 0U, 0U,
+                                            kVirtualBase + 0x280U, 0U, 0U, 0U);
+    CHECK(result.error == Error::InvalidPointer);
+    CHECK(backend.submit_calls == 0U);
+}
+
 void test_guest_stream_is_revalidated_before_scene_submission() {
     GuestFixture guest;
     RecordingBackend backend;
@@ -323,6 +341,7 @@ int main() {
         {"GXM guest memory permission checks", test_unmapped_and_user_inaccessible_guest_ranges_are_rejected},
         {"GXM draw validation", test_draw_rejects_missing_programs_bad_format_and_out_of_range_indices},
         {"GXM backend failure semantics", test_backend_submission_failure_keeps_scene_open_and_skips_notifications},
+        {"GXM rejects unsupported vertex sync object", test_non_null_vertex_sync_object_is_rejected_in_immediate_context_path},
         {"GXM revalidates guest resources before submission", test_guest_stream_is_revalidated_before_scene_submission},
         {"GXM malformed target and lifecycle", test_malformed_render_target_and_lifecycle_order_are_rejected}
     };

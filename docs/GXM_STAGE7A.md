@@ -43,7 +43,7 @@ This is a GXM command front end, not a finished GPU renderer:
 - No GXP program parser, USSE instruction decoder or GXP-to-GLSL/SPIR-V translator is included. The VitaGL base-vertex extension encoded into the low 24 bits of indexType is also rejected; only the exact SDK U16/U32 enum values are accepted.
 - Vertex-stream lengths and attribute formats are not inferred yet; only the stream start address is validated. A real backend must parse program metadata and validate complete attribute fetch ranges before touching data.
 - Color/depth surface records are range-checked but their embedded GPU formats, tiling, address swizzling and backing allocations are not decoded.
-- Textures, texture formats/compression, palettes, uniforms, blending, depth/stencil state, viewport/scissor, visibility buffers, transfer operations, sync-object semantics, deferred contexts and display queue are not implemented.
+- Textures, texture formats/compression, palettes, uniforms, blending, depth/stencil state, viewport/scissor, visibility buffers, transfer operations, fragment sync-object semantics, deferred contexts and display queue are not implemented. The initial immediate-context path rejects a non-null vertex sync object rather than silently ignoring it.
 - GXM calls are not registered as firmware HLE exports yet. Registration waits for a verified firmware NID catalogue and exact ABI signatures; no NIDs or guest addresses are fabricated.
 - The current process model still shares one VirtualMemory; process-isolated GPU address spaces and device/queue scheduling are future work.
 - No Android JNI surface, presentation integration, APK, retail SELF decryption or end-to-end game boot path is included.
