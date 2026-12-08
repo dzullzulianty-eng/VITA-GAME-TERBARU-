@@ -147,3 +147,34 @@ Extend this project in small testable increments. Do not claim console/game comp
 - Extends the ARM interpreter with MOVW/MOVT, which are required by the generated import veneer.
 
 This is not yet a game-ready kernel. Variable imports (which use separate relocation-reference records), TLS, HLE NID implementations, module lifecycle, thread/process services, GXM GPU rendering, audio/input and Android integration remain unsupported. Unresolved strong imports stop linking; unresolved weak function imports are left at their original module stubs. The import patcher never fabricates HLE addresses.
+
+
+## Stage 6D — verified system-module provider and ARM HLE context
+
+Stage 6D reuses the existing `SceModuleLinker::parse` export-table parser. It does not synthesize firmware addresses: the provider compares firmware-scoped metadata against the export records in the actual parsed `SceModuleImage`, and only registers a handler when module identity, library identity/version, symbol NID, and user-executable export address all match.
+
+The initial verified catalogue is deliberately narrow: **one firmware profile (3.60) and one function**. Metadata is sourced from `vitasdk/vita-headers/db/360/SceLibKernel.yml`:
+
+- Module `SceLibKernel`, module NID `0xF9C9C52F`.
+- Library `SceLibKernel`, library NID `0xCAE9ACE6`.
+- `sceKernelGetThreadId`, function NID `0x0FB972F9`.
+- The documented API takes no arguments and returns the calling thread ID.
+
+The HLE boundary now receives `HleCallContext` with CPU state, guest memory, process ID, and thread ID. Its core-word accessor reads arguments 0–3 from r0–r3 and subsequent words from the **banked User SP** (not the Supervisor SP after SVC). Integer results use r0; explicit 64-bit results can be returned in r0/r1. Existing four-register handlers remain supported through a compatibility registration function.
+
+Unknown firmware profiles, mismatched modules, missing exports, duplicate exports, non-executable export addresses, and duplicate HLE registrations fail closed. A missing catalog entry is not registered. Retail firmware data is not bundled; callers must parse the module loaded from their own firmware and pass that image to the provider.
+
+### Verification and limits
+
+The native provider tests use synthetic module metadata and mapped guest memory. They test export matching, firmware/module rejection, missing-symbol rejection, User-SP argument access, thread context propagation, and 64-bit return registers. They do **not** prove that a physical Vita firmware image has been loaded or that a retail game boots.
+
+The loaded module image can be queried through `SceModuleManager::loaded_image(module_id)` while the module remains loaded, then passed to `SceSystemModuleProvider::install_verified_handlers`. Registered verified handlers take precedence over a resolved guest function target when the import patcher prepares that function stub, so the HLE route is actually used for matching imports.\n\nThe bridge is still a core-word adapter, not complete AAPCS32/VFP marshalling: floating-point/VFP arguments, aggregates, variadic calls, full 64-bit argument alignment, callbacks, and exception/unwind semantics remain unsupported. The catalogue is not a complete Vita NID database or a complete SceLibKernel HLE implementation.
+
+References:
+- https://github.com/vitasdk/vita-headers/blob/master/db/360/SceLibKernel.yml
+- https://docs.vitasdk.org/group__SceThreadMgrUser.html
+- https://wiki.henkaku.xyz/images/a/a2/Vita_SDK_specifications.pdf
+
+### Next stages
+
+Stage 6E must provide process-owned address spaces backed by shared physical RAM, then thread blocking/wait queues with timeout and wakeup semantics. GXM work follows that foundation: command submission, render targets/framebuffers, synchronization, shader translation, and GPU backend integration. No GXM renderer is included in Stage 6D.
