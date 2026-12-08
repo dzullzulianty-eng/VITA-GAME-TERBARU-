@@ -1,5 +1,6 @@
 add_library(vitabru_armv7 STATIC
     src/armv7/memory.cpp
+    src/armv7/virtual_memory.cpp
     src/armv7/cpu.cpp
     src/armv7/arm.cpp
     src/armv7/thumb.cpp
@@ -32,4 +33,14 @@ if(VITABRU_BUILD_TESTS AND NOT ANDROID)
         target_compile_options(vitabru_armv7_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME vitabru_armv7_tests COMMAND vitabru_armv7_tests)
+
+    add_executable(vitabru_memory_tests tests/virtual_memory_tests.cpp)
+    target_link_libraries(vitabru_memory_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_memory_tests PRIVATE cxx_std_20)
+    add_test(NAME vitabru_memory_tests COMMAND vitabru_memory_tests)
+
+    add_executable(vitabru_memory_cpu_tests tests/memory_cpu_integration_tests.cpp)
+    target_link_libraries(vitabru_memory_cpu_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_memory_cpu_tests PRIVATE cxx_std_20)
+    add_test(NAME vitabru_memory_cpu_tests COMMAND vitabru_memory_cpu_tests)
 endif()
