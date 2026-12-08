@@ -1,71 +1,65 @@
 # VITA BRU
 
-Android-first PlayStation Vita emulator project. The repository starts with a native C++20 CPU foundation; it is not yet a runnable PS Vita emulator and does not currently include an Android APK, Vita executable loader, kernel/HLE, PowerVR renderer, audio backend, or game installer.
+Android-first PlayStation Vita emulator project using a native C++20 core. The repository currently contains an ARMv7 interpreter subset and a physical/virtual memory foundation. It is not yet a runnable PS Vita emulator and does not include an Android APK, SELF/ELF loader, kernel/HLE, PowerVR renderer, audio backend, or game installer.
 
-## Stage 1 — ARMv7 CPU interpreter foundation
+## Stage 1 — ARMv7 CPU interpreter
 
-This stage adds a portable ARM-state / Thumb interpreter core intended to become the CPU execution component used by later memory, loader, kernel, and GPU stages.
+- ARM architectural state, register banks, CPSR/SPSR, A32 and initial Thumb interpreter subsets.
+- Selected arithmetic, branch, load/store, status-register and exception instructions.
+- IRQ/FIQ and basic exception paths.
+- CMake native library and CPU unit tests.
 
-### Included
+Stage 1 is an instruction subset, not complete ARMv7-A / Thumb-2. VFP/NEON, CP15, many Cortex-A9 instructions, cycle accuracy, and full exception conformance remain future work.
 
-- ARM architectural state: r0-r15 view, CPSR, exception-mode SPSRs, and banked FIQ / IRQ / SVC / Abort / Undefined / User-System registers.
-- ARM condition evaluation and arithmetic flag helpers (N, Z, C, V).
-- A32 instruction decode and execution for the implemented data-processing, multiply/accumulate, branch, BX/BLX-register, selected MRS/MSR, SVC, single-transfer, halfword/signed-transfer, and block-transfer families.
-- Initial Thumb-1 instruction set coverage for common arithmetic, ALU, memory, stack, branch, SVC, and IT/hint instructions, plus Thumb BL/BLX long-branch pairs.
-- Guest memory abstraction with little-endian accesses, executable/read/write permissions, mapping checks, and explicit memory faults.
-- Instruction-boundary IRQ/FIQ delivery, Undefined/SVC/Prefetch Abort/Data Abort exception entry, and SPSR-backed exception return support in data-processing/LDM forms.
-- CMake build and a standalone native unit-test executable.
+## Stage 2 — Physical and virtual memory
 
-### Deliberate limitations
+- PhysicalMemory stores explicitly configured RAM/VRAM/scratch/device regions with physical read/write/execute permissions.
+- VirtualMemory maps virtual address ranges to physically backed regions and checks alignment, overlap, overflow and permissions.
+- User and privileged CPU access are distinguished; Armv7Cpu now passes its current privilege to instruction fetches, loads and stores.
+- Software mapping sizes: 4 KiB, 64 KiB, 1 MiB and 16 MiB.
+- VirtualAddressAllocator reserves virtual ranges for later loader/kernel integration.
+- Separate native tests cover mapping, permission, cross-page, allocator and CPU integration behavior.
 
-This is an **initial interpreter subset**, not a complete ARMv7-A / Thumb-2 implementation. Unsupported or reserved encodings enter the Undefined Instruction exception. In particular, many Cortex-A9 instructions remain unimplemented, including VFP/NEON, coprocessor operations, exclusive accesses, cache/TLB maintenance, much of Thumb-2, and long multiply variants. Timing is instruction-count based and is not cycle-accurate. The guest address space is a simple region map, not yet the PS Vita process memory map.
+The Vita Developer wiki documents the physical VRAM interval 0x20000000–0x27FFFFFF and the shared-DRAM start 0x40200000. Its virtual mapping section is marked missing, so this project does not pretend to know the full retail/devkit virtual address layout or automatically reserve a guessed RAM capacity. See docs/VIRTUAL_MEMORY_STAGE2.md.
 
-The CPU core is also not yet sufficient to boot a commercial Vita game. Later stages must supply the accurate Vita virtual memory layout, SELF/ELF loading and relocation, kernel/HLE services, threading, GPU command processing, shader translation, and audio/input services.
+## Current limitations
 
-## Build and run tests (desktop host)
+The CPU is not a complete ARMv7 implementation and the memory layer is not yet a CP15/MMU implementation. No SELF/ELF loading, relocations, Vita kernel/HLE, thread scheduler, SGX543 command processor, shader translation, Vulkan backend, audio/input service, firmware manager, or Android UI/APK is present yet. Passing native unit tests does not imply game compatibility.
+
+## Build and run native tests
 
 Requirements: CMake 3.22+ and a C++20 compiler.
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
-ctest --test-dir build --output-on-failure
-```
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+    cmake --build build --parallel
+    ctest --test-dir build --output-on-failure
 
-To build only the library (for an Android NDK integration in a later stage):
-
-```sh
-cmake -S . -B build-android -D VITABRU_BUILD_TESTS=OFF \
-  -D CMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-  -D ANDROID_ABI=arm64-v8a -D ANDROID_PLATFORM=android-26
-cmake --build build-android --config Release
-```
-
-The Android command builds a native static library only. It does not create an APK because the Android application shell and JNI bridge are scheduled for a later integration step.
+The Android NDK can build the native static library once an NDK toolchain file is supplied; the Android application/JNI integration and APK assembly are planned for later stages.
 
 ## Repository layout
 
-```text
-.
-├── CMakeLists.txt
-├── README.md
-├── docs/
-│   └── ARM_CPU_STAGE1.md
-└── native/
+    .
     ├── CMakeLists.txt
-    ├── include/vitabru/armv7/
-    │   ├── cpu.hpp
-    │   ├── memory.hpp
-    │   └── types.hpp
-    ├── src/armv7/
-    │   ├── arm.cpp
-    │   ├── cpu.cpp
-    │   ├── memory.cpp
-    │   └── thumb.cpp
-    └── tests/
-        └── armv7_cpu_tests.cpp
-```
+    ├── README.md
+    ├── docs/
+    │   ├── ARM_CPU_STAGE1.md
+    │   └── VIRTUAL_MEMORY_STAGE2.md
+    └── native/
+        ├── CMakeLists.txt
+        ├── include/vitabru/armv7/
+        │   ├── cpu.hpp
+        │   ├── memory.hpp
+        │   ├── types.hpp
+        │   └── virtual_memory.hpp
+        ├── src/armv7/
+        │   ├── arm.cpp
+        │   ├── cpu.cpp
+        │   ├── memory.cpp
+        │   ├── thumb.cpp
+        │   └── virtual_memory.cpp
+        └── tests/
+            ├── armv7_cpu_tests.cpp
+            ├── memory_cpu_integration_tests.cpp
+            └── virtual_memory_tests.cpp
 
-## Development rule
-
-Extend this implementation in small, testable changes. Do not claim game compatibility based only on CPU unit tests; add instruction conformance tests and subsystem integration tests as the loader, kernel, and renderer arrive.
+Continue in small, testable increments. Do not claim console/game compatibility from subsystem smoke tests alone.
