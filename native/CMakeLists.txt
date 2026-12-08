@@ -9,7 +9,7 @@ add_library(VitaBru::Armv7 ALIAS vitabru_armv7)
 
 target_include_directories(vitabru_armv7
     PUBLIC
-        \${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_compile_features(vitabru_armv7 PUBLIC cxx_std_20)
