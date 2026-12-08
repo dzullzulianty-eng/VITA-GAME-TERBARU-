@@ -14,6 +14,23 @@ std::uint64_t aligned_size(std::size_t n){
   throw std::invalid_argument("Invalid memory block size");
  return (static_cast<std::uint64_t>(n)+kPage-1U)&~(kPage-1U);
 }
+[[nodiscard]] bool guest_range_accessible(
+ VirtualMemory& memory,std::uint32_t address,std::uint64_t size,MemoryAccess access) noexcept {
+ if(!size)return false;
+ const std::uint64_t end=static_cast<std::uint64_t>(address)+size;
+ if(end>kEnd32)return false;
+ std::uint64_t cursor=address;
+ try{
+  while(cursor<end){
+   const auto translation=memory.translate(static_cast<std::uint32_t>(cursor),access,MemoryPrivilege::User);
+   const std::uint64_t mapping_end=
+    static_cast<std::uint64_t>(translation.virtual_mapping_base)+translation.mapping_size;
+   if(mapping_end<=cursor||mapping_end>kEnd32)return false;
+   cursor=std::min(end,mapping_end);
+  }
+ }catch(...){return false;}
+ return true;
+}
 std::uint8_t physical_perms(const PagePermissions& p){
  std::uint8_t v=0;if(p.read)v|=PhysicalMemory::Read;if(p.write)v|=PhysicalMemory::Write;if(p.execute)v|=PhysicalMemory::Execute;return v;
 }
@@ -104,24 +121,26 @@ std::optional<KernelProcessInfo> KernelProcessTable::find(std::uint32_t id)const
 // Cooperative ARM thread manager. One host CPU context is retained per guest thread.
 KernelThreadManager::KernelThreadManager(VirtualMemory& m,const SceHleRegistry& h):memory_(m),hle_registry_(h){}
 KernelThreadResult KernelThreadManager::create(std::uint32_t pid,std::string name,std::uint32_t entry,std::uint32_t stack,std::uint32_t stack_size,std::uint8_t priority){
- if(!pid||name.empty()||stack_size<0x100U||(stack&7U)||static_cast<std::uint64_t>(stack)+stack_size>std::numeric_limits<std::uint32_t>::max())
-  return {KernelRuntimeError::InvalidArgument,"Invalid thread name, process or stack range",0};
- const auto start=entry&~1U;
- try{
-  const std::size_t entry_width=(entry&1U)?2U:4U;
-  for(std::size_t byte=0;byte<entry_width;++byte){
-   const std::uint64_t address=static_cast<std::uint64_t>(start)+byte;
-   if(address>std::numeric_limits<std::uint32_t>::max())throw std::out_of_range("Thread entry instruction wraps guest address space");
-   (void)memory_.translate(static_cast<std::uint32_t>(address),MemoryAccess::Execute,MemoryPrivilege::User);
-  }
-  (void)memory_.translate(stack,MemoryAccess::Write,MemoryPrivilege::User);
-  (void)memory_.translate(stack+stack_size-1U,MemoryAccess::Write,MemoryPrivilege::User);
- }catch(const std::exception& e){return {KernelRuntimeError::PermissionFailure,e.what(),0};}
+ const std::uint64_t stack_end=static_cast<std::uint64_t>(stack)+stack_size;
+ const bool thumb_entry=(entry&1U)!=0U;
+ const std::uint32_t start=entry&~1U;
+ const std::uint64_t entry_width=thumb_entry?2U:4U;
+ if(!pid||name.empty()||stack_size<0x100U||(stack&7U)||
+    stack_end>std::numeric_limits<std::uint32_t>::max()||
+    (!thumb_entry&&(start&3U)!=0U))
+  return {KernelRuntimeError::InvalidArgument,"Invalid thread name, entry alignment or stack range",0};
+ const std::uint32_t stack_top=static_cast<std::uint32_t>(stack_end&~std::uint64_t{7U});
+ if(stack_top<=stack)
+  return {KernelRuntimeError::InvalidArgument,"Thread stack is too small after ABI alignment",0};
+ if(!guest_range_accessible(memory_,start,entry_width,MemoryAccess::Execute))
+  return {KernelRuntimeError::PermissionFailure,"Thread entry instruction is not fully user-executable",0};
+ if(!guest_range_accessible(memory_,stack,stack_size,MemoryAccess::Write))
+  return {KernelRuntimeError::PermissionFailure,"Complete thread stack range is not user-writable",0};
  if(!next_id_)return {KernelRuntimeError::Overflow,"Thread ID space exhausted",0};
  try{
-  auto cpu=std::make_unique<Armv7Cpu>(memory_);cpu->reset(start,(entry&1U)!=0U);
+  auto cpu=std::make_unique<Armv7Cpu>(memory_);cpu->reset(start,thumb_entry);
   cpu->set_cpsr_value((cpu->cpsr_value()&~cpsr::ModeMask)|mode_bits(CpuMode::User));
-  cpu->set_register(13U,(stack+stack_size)&~7U);cpu->set_register(14U,0U);
+  cpu->set_register(13U,stack_top);cpu->set_register(14U,0U);
   const auto id=next_id_++;ThreadRecord r;r.info={id,pid,std::move(name),priority,KernelThreadState::Ready,entry,stack,stack_size,0,CpuException::None};r.cpu=std::move(cpu);
   threads_.emplace(id,std::move(r));return {KernelRuntimeError::None,{},id};
  }catch(const std::bad_alloc&){return {KernelRuntimeError::OutOfMemory,"Thread context allocation failed",0};}
@@ -163,6 +182,10 @@ KernelSchedulerResult KernelThreadManager::run_round_robin(std::size_t budget){
   catch(const std::bad_alloc&){out.error=KernelRuntimeError::OutOfMemory;out.message="Run queue allocation failed";return out;}
   if(ready.empty())break;
   std::sort(ready.begin(),ready.end(),[&](auto a,auto b){const auto& x=threads_.at(a).info;const auto& y=threads_.at(b).info;return x.priority==y.priority?a<b:x.priority<y.priority;});
+  const std::uint8_t highest_priority=threads_.at(ready.front()).info.priority;
+  ready.erase(std::remove_if(ready.begin(),ready.end(),[&](std::uint32_t id){
+   return threads_.at(id).info.priority!=highest_priority;
+  }),ready.end());
   const auto index=next_schedule_index_%ready.size();next_schedule_index_=(index+1U)%ready.size();
   const auto step_result=step(ready[index]);if(step_result.error==KernelRuntimeError::GuestExecutionFault){++out.threads_faulted;++out.instructions_executed;}
   else if(step_result.error==KernelRuntimeError::None)++out.instructions_executed;
@@ -264,6 +287,28 @@ KernelModuleResult SceModuleManager::load(std::string name,std::span<const std::
   std::sort(deps.begin(),deps.end());deps.erase(std::unique(deps.begin(),deps.end()),deps.end());
   const auto start=resolve_entry(parsed.image.info.module_start,loader->segments());
   const auto stop=resolve_entry(parsed.image.info.module_stop,loader->segments());
+  const auto validate_module_entry=[&](std::uint32_t encoded,
+                                       const std::optional<std::pair<std::uint32_t,bool>>& entry,
+                                       const char* label)->std::string{
+   if(encoded==0U)return {};
+   if(!entry)return std::string(label)+" does not resolve to a loaded PT_LOAD segment";
+   const auto [address,thumb]=*entry;
+   if(!thumb&&(address&3U)!=0U)return std::string(label)+" is not ARM word-aligned";
+   const std::uint64_t width=thumb?2U:4U;
+   if(!guest_range_accessible(memory_,address,width,MemoryAccess::Execute))
+    return std::string(label)+" is not fully user-executable";
+   return {};
+  };
+  const std::string start_error=validate_module_entry(parsed.image.info.module_start,start,"module_start");
+  if(!start_error.empty()){
+   loader->unload();
+   return {KernelRuntimeError::ModuleParseFailure,start_error,0};
+  }
+  const std::string stop_error=validate_module_entry(parsed.image.info.module_stop,stop,"module_stop");
+  if(!stop_error.empty()){
+   loader->unload();
+   return {KernelRuntimeError::ModuleParseFailure,stop_error,0};
+  }
   const auto id=next_id_++;KernelModuleInfo info;
   info.id=id;info.name=std::move(name);info.state=KernelModuleState::Loaded;
   info.module_start=start?start->first:0;info.module_stop=stop?stop->first:0;
@@ -276,15 +321,37 @@ KernelModuleResult SceModuleManager::load(std::string name,std::span<const std::
 KernelRuntimeResult SceModuleManager::start(std::uint32_t id,const ModuleEntryInvoker& invoke){
  auto i=modules_.find(id);if(i==modules_.end())return kr(KernelRuntimeError::ModuleNotFound,"Unknown module");
  if(i->second.info.state!=KernelModuleState::Loaded&&i->second.info.state!=KernelModuleState::Stopped)return kr(KernelRuntimeError::InvalidState,"Module is not startable");
- if(i->second.info.module_start){if(!invoke)return kr(KernelRuntimeError::EntryInvokerMissing,"Guest module-start invoker is required");
-  if(!invoke(i->second.info.module_start,i->second.info.thumb_start)){i->second.info.state=KernelModuleState::Failed;return kr(KernelRuntimeError::GuestExecutionFault,"module_start guest invocation failed");}}
+ if(i->second.info.module_start){
+  if(!invoke)return kr(KernelRuntimeError::EntryInvokerMissing,"Guest module-start invoker is required");
+  try{
+   if(!invoke(i->second.info.module_start,i->second.info.thumb_start)){
+    i->second.info.state=KernelModuleState::Failed;
+    return kr(KernelRuntimeError::GuestExecutionFault,"module_start guest invocation failed");
+   }
+  }catch(const std::exception& e){
+   i->second.info.state=KernelModuleState::Failed;
+   return kr(KernelRuntimeError::GuestExecutionFault,std::string("module_start invoker threw: ")+e.what());
+  }catch(...){
+   i->second.info.state=KernelModuleState::Failed;
+   return kr(KernelRuntimeError::GuestExecutionFault,"module_start invoker threw an unknown exception");
+  }
+ }
  i->second.info.state=KernelModuleState::Started;return {};
 }
 KernelRuntimeResult SceModuleManager::stop(std::uint32_t id,const ModuleEntryInvoker& invoke){
  auto i=modules_.find(id);if(i==modules_.end())return kr(KernelRuntimeError::ModuleNotFound,"Unknown module");
  if(i->second.info.state!=KernelModuleState::Started)return kr(KernelRuntimeError::InvalidState,"Module is not Started");
- if(i->second.info.module_stop){if(!invoke)return kr(KernelRuntimeError::EntryInvokerMissing,"Guest module-stop invoker is required");
-  if(!invoke(i->second.info.module_stop,i->second.info.thumb_stop))return kr(KernelRuntimeError::GuestExecutionFault,"module_stop guest invocation failed");}
+ if(i->second.info.module_stop){
+  if(!invoke)return kr(KernelRuntimeError::EntryInvokerMissing,"Guest module-stop invoker is required");
+  try{
+   if(!invoke(i->second.info.module_stop,i->second.info.thumb_stop))
+    return kr(KernelRuntimeError::GuestExecutionFault,"module_stop guest invocation failed");
+  }catch(const std::exception& e){
+   return kr(KernelRuntimeError::GuestExecutionFault,std::string("module_stop invoker threw: ")+e.what());
+  }catch(...){
+   return kr(KernelRuntimeError::GuestExecutionFault,"module_stop invoker threw an unknown exception");
+  }
+ }
  i->second.info.state=KernelModuleState::Stopped;return {};
 }
 KernelRuntimeResult SceModuleManager::unload(std::uint32_t id){
