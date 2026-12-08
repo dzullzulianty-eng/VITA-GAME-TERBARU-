@@ -29,6 +29,11 @@ std::uint32_t Armv7Cpu::register_value(unsigned index) const {
     if (index == 15U) return read_operand_register(15U);
     return registers_[index];
 }
+std::uint32_t Armv7Cpu::user_register_value(unsigned index) const {
+    if (index > 15U) throw std::out_of_range("ARM register index must be between r0 and r15");
+    if (index == 15U) return read_operand_register(15U);
+    return read_user_register(index);
+}
 void Armv7Cpu::set_register(unsigned index, std::uint32_t value) {
     if (index > 15U) throw std::out_of_range("ARM register index must be between r0 and r15");
     if (index == 15U) { write_pc(value); return; }
