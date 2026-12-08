@@ -24,6 +24,8 @@ This is not a complete Vita process loader and does not claim to boot commercial
 - Each PT_LOAD payload is sourced from its corresponding 0x20-byte segment-info record.
 - Segment-info compression mode 1 (uncompressed) and encryption mode 2 (plain) are accepted.
 
+**Important build-profile note:** the official Vita CMake toolchain enables `vita-make-fself -c` unless its `UNCOMPRESSED` option is selected. Consequently, a default-built homebrew FSELF may use compression mode 2 and will be rejected by this stage. Build an uncompressed FSELF for this loader until decompression support is implemented. A FSELF generated from VELF can also contain ET_SCE_RELEXEC and will be rejected until relocation support exists.
+
 The Vita toolchain describes ELF, VELF, SELF and FSELF as distinct file formats; vita-make-fself wraps a Sony ELF in the SELF format and can optionally compress it. See the public Vita toolchain documentation and src/self.h for the documented version-3 header and segment-info fields.
 
 ## Loading behavior
