@@ -29,6 +29,8 @@ The public Vita memory reference lists physical VRAM at 0x20000000–0x27FFFFFF 
 
 Current Stage 3 supports plain ELF32 ET_EXEC / ET_SCE_EXEC and unencrypted, uncompressed Vita FSELF segments. Retail encrypted SELF decryption, compressed SELF payloads, ET_SCE_RELEXEC relocations, imports/NIDs, TLS and dynamic modules are not implemented. These are necessary parts of broader Vita homebrew/commercial compatibility and are not implied by the current loader.
 
+Note: the official Vita CMake toolchain enables FSELF compression by default unless `UNCOMPRESSED` is selected, so a standard build may be rejected by this initial loader. The accepted input profile and next required work are documented in docs/ELF_SELF_LOADER_STAGE3.md.
+
 See docs/ELF_SELF_LOADER_STAGE3.md.
 
 ## Current limitations
