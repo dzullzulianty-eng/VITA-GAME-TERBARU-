@@ -569,7 +569,7 @@ Error VulkanBackend::initialize(const InitializeInfo& info) noexcept {
         return fail(Error::InvalidValue, "Vulkan physical device, device, graphics queue and command pool are required");
     if (!std::isfinite(config_.render_scale) || config_.render_scale <= 0.0F ||
         config_.render_scale > 1.0F || config_.maximum_internal_pixels == 0U ||
-        config_.maximum_vertex_upload_bytes_per_draw == 0U ||
+        config_.maximum_guest_upload_bytes_per_scene == 0U ||
         config_.maximum_render_targets == 0U)
         return fail(Error::InvalidValue, "Vulkan render scale or resource budgets are invalid");
     if (info.flags != 0U)
@@ -1062,8 +1062,8 @@ Error VulkanBackend::submit_scene(
             std::vector<std::uint32_t> used_streams;
             for (std::uint32_t stream = 0U; stream < kMaximumVertexStreams; ++stream) {
                 if (stream_sizes[stream] == 0U) continue;
-                if (stream_sizes[stream] > config_.maximum_vertex_upload_bytes_per_draw -
-                        std::min<std::uint64_t>(config_.maximum_vertex_upload_bytes_per_draw, scene_vertex_bytes))
+                if (stream_sizes[stream] > config_.maximum_guest_upload_bytes_per_scene -
+                        std::min<std::uint64_t>(config_.maximum_guest_upload_bytes_per_scene, scene_vertex_bytes))
                     throw std::runtime_error("Vulkan guest vertex upload exceeds the configured per-scene budget");
                 const std::uint32_t address = draw.vertex_streams[stream];
                 if (!valid_guest_range(guest_memory, address, stream_sizes[stream],
@@ -1093,10 +1093,10 @@ Error VulkanBackend::submit_scene(
 
             const std::uint64_t index_bytes =
                 static_cast<std::uint64_t>(index_data->size()) * sizeof(std::uint32_t);
-            if (index_bytes > config_.maximum_vertex_upload_bytes_per_draw -
-                    std::min<std::uint64_t>(config_.maximum_vertex_upload_bytes_per_draw, scene_index_bytes) ||
+            if (index_bytes > config_.maximum_guest_upload_bytes_per_scene -
+                    std::min<std::uint64_t>(config_.maximum_guest_upload_bytes_per_scene, scene_index_bytes) ||
                 scene_vertex_bytes + scene_index_bytes + index_bytes >
-                    config_.maximum_vertex_upload_bytes_per_draw)
+                    config_.maximum_guest_upload_bytes_per_scene)
                 throw std::runtime_error("Vulkan guest index/vertex upload exceeds the configured scene budget");
             BufferResource index_buffer;
             const Error index_status = create_buffer(
