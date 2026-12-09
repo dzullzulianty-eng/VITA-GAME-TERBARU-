@@ -505,6 +505,33 @@ GameBootResult GameBootPipeline::boot(const std::filesystem::path& root,const Ga
     return result(BootError::None,"Homebrew guest completed and resources were released",true);
 }
 
+GameArchiveBootResult GameBootPipeline::boot_archive(
+    const std::filesystem::path& archive,
+    const std::filesystem::path& installation_root,
+    const GameBootConfig& config,
+    VitaArchiveConfig archive_config) {
+    GameArchiveBootResult output;
+    if (stage_ != BootStage::Idle) {
+        output.boot = result(BootError::InvalidState,
+            "Pipeline must be reset to Idle before importing or booting another archive", true);
+        return output;
+    }
+
+    output.installation = VitaArchiveInstaller::install(
+        archive, installation_root, std::move(archive_config));
+    if (!output.installation) {
+        output.boot = result(BootError::DiscoveryFailure,
+            std::string("Archive import failed: ") +
+                vita_archive_error_name(output.installation.error) + ": " +
+                output.installation.message,
+            true);
+        return output;
+    }
+
+    output.boot = boot(output.installation.application_root, config);
+    return output;
+}
+
 GameBootResult GameBootPipeline::reset() {
     if(stage_==BootStage::Idle)return result(BootError::None,"Pipeline is already Idle",true);
     if(stage_==BootStage::Running||stage_==BootStage::ExecutingGuestEntry)

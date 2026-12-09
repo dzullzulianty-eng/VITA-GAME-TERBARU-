@@ -82,12 +82,12 @@ See docs/GXM_STAGE7A.md for the implemented API subset, safety rules, tests, and
 
 This is still not a complete PS Vita emulator and cannot yet promise commercial game compatibility or prevent all blank screens/crashes.
 
-- CPU: ARMv7/Thumb remains a subset; VFP/NEON, CP15, real MMU/TLB behavior, cycle accuracy and many exception semantics are missing.
+- CPU: ARMv7/Thumb remains a subset; CPU-C adds bounded A32 VFPv3-D16 scalar operations and CPU-D adds a bounded A32 integer NEON subset. CP15, hardware MMU/TLB behavior, cycle accuracy and many exception semantics remain missing.
 - Kernel/runtime: process records share one VirtualMemory; process address-space isolation, preemption, blocking wait queues, timeouts, priority inheritance, TLS, full syscall/HLE coverage and verified firmware NID databases remain missing.
-- Modules/filesystem: module entry execution is delegated to a callback; firmware discovery, application boot context, file-system services, VPK/PKG installation and package metadata are incomplete.
+- Modules/filesystem: Stage 13 adds bounded ZIP/VPK import for already-readable application folders. Firmware discovery, application file-system services, VPK signature verification, retail PKG installation and package-specific services remain incomplete.
 - Graphics: Stage 7A now has a validated GXM guest front end and backend contract, but still has no OpenGL ES/Vulkan renderer, GXP/USSE shader translation, vertex attribute fetch validation, texture/surface decoding, synchronization/display queue or framebuffer presentation. Stage 7A does not yet fix GPU black screens.
 - Platform: no Android UI/JNI integration, audio/input backend or APK packaging is present.
-- Loader: only documented ELF/SELF profiles and selected relocation codes are supported; encrypted retail SELF, unsupported relocation variants, branch veneers/interworking and TLS remain unsupported.
+- Loader: only documented ELF/SELF profiles and selected relocation codes are supported; encrypted retail SELF, unsupported relocation variants, branch veneers/interworking and TLS remain unsupported. ZIP import does not decrypt or bypass retail package protection.
 
 Passing native tests verifies only the synthetic code paths covered by those tests. It does not establish that a real commercial title boots or renders.
 
@@ -177,3 +177,15 @@ See docs/APPLICATION_DISCOVERY_STAGE8A.md.
 See docs/GAME_BOOT_PIPELINE_STAGE8B.md.
 
 The Stage 8B pipeline currently targets a finite homebrew smoke test rather than an indefinite interactive game loop. It supports one active process at a time because all processes still share the existing VirtualMemory; address_space_isolated remains false. System-module bootstrap is not automatic: providers must already be loaded/mapped and supplied by the caller. Module startup arguments/environment, Thumb SVC-to-HLE dispatch, and encrypted retail SELF decryption are not implemented.
+
+
+## Stage 13 — ZIP/VPK application archive import
+
+- Adds a classic ZIP container reader using the existing zlib dependency; accepts stored and raw DEFLATE entries, including .vpk files that use ZIP containers.
+- Validates the end record, central directory, local headers, entry flags, method/size consistency, data descriptors and local-record overlap before extracting.
+- Checks CRC-32 after each file, rejects encrypted entries, ZIP64, multi-disk archives, unsupported compression methods, symlinks/special files, duplicate/case-colliding paths and traversal paths.
+- Applies compressed archive, entry count, per-file, total expansion, path-length and compression-ratio limits.
+- Extracts to a fresh staging directory, requires exactly one sce_sys/param.sfo application candidate, validates it through Stage 8A discovery, then atomically renames it to installation_root/TITLE_ID. Existing installations are never overwritten.
+- Adds GameBootPipeline::boot_archive, which imports the archive and passes the installed application directory into the existing boot pipeline.
+
+This is an archive intake/install step, not a commercial-game compatibility milestone. It supports only classic ZIP (not ZIP64), stored and DEFLATE entries, and already-readable extracted application content. It does not install retail PKG packages, verify package signatures, decrypt retail SELF content, bootstrap firmware, implement missing NIDs/HLE, provide a full Vita filesystem, render GXM, or run an indefinite interactive game loop. The current boot runner remains a bounded homebrew test path; successful archive import must not be interpreted as a commercial title being playable. See docs/VITA_ARCHIVE_IMPORT_STAGE13.md.

@@ -7,6 +7,7 @@ add_library(vitabru_armv7 STATIC
     src/armv7/hle_registry.cpp
     src/armv7/system_module_provider.cpp
     src/armv7/application.cpp
+    src/armv7/vita_archive.cpp
     src/armv7/game_boot.cpp
     src/armv7/kernel_runtime.cpp
     src/armv7/cpu.cpp
@@ -129,6 +130,16 @@ if(VITABRU_BUILD_TESTS AND NOT ANDROID)
         target_compile_options(vitabru_system_module_provider_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME vitabru_system_module_provider_tests COMMAND vitabru_system_module_provider_tests)
+
+    add_executable(vitabru_vita_archive_tests tests/vita_archive_tests.cpp)
+    target_link_libraries(vitabru_vita_archive_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_vita_archive_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vitabru_vita_archive_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(vitabru_vita_archive_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME vitabru_vita_archive_tests COMMAND vitabru_vita_archive_tests)
 
     add_executable(vitabru_application_tests tests/application_tests.cpp)
     target_link_libraries(vitabru_application_tests PRIVATE VitaBru::Armv7)

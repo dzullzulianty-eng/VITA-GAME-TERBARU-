@@ -1,6 +1,7 @@
 #pragma once
 #include "vitabru/armv7/application.hpp"
 #include "vitabru/armv7/kernel_runtime.hpp"
+#include "vitabru/armv7/vita_archive.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -68,10 +69,21 @@ struct GameBootResult {
  [[nodiscard]] explicit operator bool() const noexcept { return error==BootError::None; }
 };
 
+struct GameArchiveBootResult {
+ VitaArchiveInstallResult installation{};
+ GameBootResult boot{};
+ [[nodiscard]] explicit operator bool() const noexcept {
+  return static_cast<bool>(installation) && static_cast<bool>(boot);
+ }
+};
+
 class GameBootPipeline final {
 public:
  GameBootPipeline(PhysicalMemory&,VirtualMemory&,SceHleRegistry&);
  [[nodiscard]] GameBootResult boot(const std::filesystem::path&,const GameBootConfig&);
+ [[nodiscard]] GameArchiveBootResult boot_archive(
+     const std::filesystem::path& archive,const std::filesystem::path& installation_root,
+     const GameBootConfig&,VitaArchiveConfig archive_config={});
  [[nodiscard]] GameBootResult reset();
  [[nodiscard]] BootStage stage()const noexcept{return stage_;}
  [[nodiscard]] const std::vector<BootDiagnostic>& diagnostics()const noexcept{return diagnostics_;}
