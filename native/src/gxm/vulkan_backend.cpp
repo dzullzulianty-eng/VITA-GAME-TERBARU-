@@ -599,13 +599,13 @@ Error VulkanBackend::terminate() noexcept {
     return Error::None;
 }
 
-Error VulkanBackend::create_context(std::uint32_t handle, const ContextInfo&) noexcept {
+Error VulkanBackend::create_context(std::uint32_t handle, const ContextInfo& info) noexcept {
     std::lock_guard lock(mutex_);
     if (!initialized_) return fail(Error::NotInitialized, "Vulkan GXM backend is not initialized");
     if (!on_owner_thread()) return fail(Error::ResourceBusy, "Vulkan backend called from a non-owner thread");
     if (handle == 0U) return fail(Error::InvalidHandle, "GXM context handle zero is reserved");
     try {
-        if (!contexts_.emplace(handle, ContextInfo{}).second)
+        if (!contexts_.emplace(handle, info).second)
             return fail(Error::InvalidHandle, "GXM context handle already exists");
     } catch (const std::bad_alloc&) {
         return fail(Error::OutOfMemory, "Host allocation failed creating Vulkan context record");
@@ -720,7 +720,10 @@ Error VulkanBackend::register_translated_program(const VulkanTranslatedProgram& 
     for (const auto& attribute : program.attributes) {
         if (attribute.stream_index >= kMaximumVertexStreams || attribute.location >= physical_properties_.limits.maxVertexInputAttributes ||
             attribute.component_count == 0U || attribute.component_count > 4U ||
-            attribute.stride == 0U || scalar_size(attribute.scalar_type) == 0U ||
+            attribute.stride == 0U ||
+            attribute.stride > physical_properties_.limits.maxVertexInputBindingStride ||
+            attribute.offset > physical_properties_.limits.maxVertexInputAttributeOffset ||
+            scalar_size(attribute.scalar_type) == 0U ||
             !locations.insert(attribute.location).second)
             return fail(Error::InvalidValue, "Vulkan vertex attribute layout is invalid or duplicated");
         if (stream_strides[attribute.stream_index] != 0U &&
@@ -904,6 +907,8 @@ Error VulkanBackend::submit_scene(
     const auto target_it = targets_.find(scene.render_target_handle);
     if (context == contexts_.end()) return fail(Error::InvalidHandle, "Scene references an unknown Vulkan GXM context");
     if (target_it == targets_.end()) return fail(Error::InvalidHandle, "Scene references an unknown Vulkan render target");
+    if (scene.flags != 0U)
+        return fail(Error::Unsupported, "Vulkan backend stage does not implement non-zero GXM scene flags");
     if (scene.vertex_sync_object != 0U || scene.fragment_sync_object != 0U ||
         scene.color_surface != 0U || scene.depth_stencil_surface != 0U)
         return fail(Error::Unsupported, "Vita sync objects and PBE/ZLS surface decoding are not implemented in this Vulkan stage");
@@ -1068,7 +1073,8 @@ Error VulkanBackend::submit_scene(
                     cleanup();
                     return buffer_status;
                 }
-                transient_buffers.push_back(buffer);
+                try { transient_buffers.push_back(buffer); }
+                catch (...) { destroy_buffer(buffer); throw; }
                 stream_buffers[stream] = buffer.buffer;
                 used_streams.push_back(stream);
                 scene_vertex_bytes += stream_sizes[stream];
@@ -1088,7 +1094,8 @@ Error VulkanBackend::submit_scene(
                 cleanup();
                 return index_status;
             }
-            transient_buffers.push_back(index_buffer);
+            try { transient_buffers.push_back(index_buffer); }
+            catch (...) { destroy_buffer(index_buffer); throw; }
             scene_index_bytes += index_bytes;
 
             vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -1163,7 +1170,9 @@ Error VulkanBackend::record_present_blit(
     if (!initialized_) return fail(Error::NotInitialized, "Vulkan GXM backend is not initialized");
     if (!on_owner_thread()) return fail(Error::ResourceBusy, "Vulkan backend called from a non-owner thread");
     if (command_buffer == VK_NULL_HANDLE || destination_image == VK_NULL_HANDLE ||
-        output_width == 0U || output_height == 0U)
+        output_width == 0U || output_height == 0U ||
+        output_width > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
+        output_height > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
         return fail(Error::InvalidValue, "Vulkan presentation command buffer, image and dimensions are required");
     const auto target_it = targets_.find(render_target_handle);
     if (target_it == targets_.end()) return fail(Error::InvalidHandle, "Unknown Vulkan render target");
