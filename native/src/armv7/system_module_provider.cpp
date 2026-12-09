@@ -12,6 +12,8 @@
 namespace vitabru::armv7 {
 namespace {
 
+constexpr std::uint32_t kMaximumGuestHleMemoryBytes = 64U * 1024U * 1024U;
+
 constexpr std::array<SceVerifiedNidEntry, 6U> kCatalog{{
     {"3.60", "SceLibKernel", 0xF9C9C52FU, "SceLibKernel", 0xCAE9ACE6U,
      "sceKernelGetThreadId", SceVerifiedSymbolKind::Function, 0x0FB972F9U, 1U, 0U,
@@ -78,13 +80,14 @@ constexpr std::array<SceVerifiedNidEntry, 6U> kCatalog{{
     const std::uint32_t source = required_argument(context, 1U);
     const std::uint32_t size = required_argument(context, 2U);
     if (size == 0U) return static_cast<std::int32_t>(destination);
+    if (size > kMaximumGuestHleMemoryBytes)
+        throw std::runtime_error("sceClibMemcpy/Memmove request exceeds the 64 MiB HLE safety limit");
     if (!user_range(context.memory, destination, size, MemoryAccess::Write) ||
         !user_range(context.memory, source, size, MemoryAccess::Read)) {
         throw std::runtime_error("sceClibMemcpy/Memmove range is not fully User-accessible");
     }
 
     std::array<std::uint8_t, 4096U> scratch{};
-    const std::uint64_t destination_end = static_cast<std::uint64_t>(destination) + size;
     const bool backwards = overlap_safe && destination > source &&
         static_cast<std::uint64_t>(destination) < static_cast<std::uint64_t>(source) + size;
     if (backwards) {
@@ -109,7 +112,6 @@ constexpr std::array<SceVerifiedNidEntry, 6U> kCatalog{{
             offset += static_cast<std::uint32_t>(chunk);
         }
     }
-    (void)destination_end;
     return static_cast<std::int32_t>(destination);
 }
 
@@ -118,6 +120,8 @@ constexpr std::array<SceVerifiedNidEntry, 6U> kCatalog{{
     const std::uint32_t value = required_argument(context, 1U) & 0xFFU;
     const std::uint32_t size = required_argument(context, 2U);
     if (size == 0U) return static_cast<std::int32_t>(destination);
+    if (size > kMaximumGuestHleMemoryBytes)
+        throw std::runtime_error("sceClibMemset request exceeds the 64 MiB HLE safety limit");
     if (!user_range(context.memory, destination, size, MemoryAccess::Write))
         throw std::runtime_error("sceClibMemset destination is not fully User-writable");
     std::array<std::uint8_t, 4096U> scratch{};
@@ -137,6 +141,8 @@ constexpr std::array<SceVerifiedNidEntry, 6U> kCatalog{{
     const std::uint32_t rhs = required_argument(context, 1U);
     const std::uint32_t size = required_argument(context, 2U);
     if (size == 0U) return 0;
+    if (size > kMaximumGuestHleMemoryBytes)
+        throw std::runtime_error("sceClibMemcmp request exceeds the 64 MiB HLE safety limit");
     if (!user_range(context.memory, lhs, size, MemoryAccess::Read) ||
         !user_range(context.memory, rhs, size, MemoryAccess::Read)) {
         throw std::runtime_error("sceClibMemcmp range is not fully User-readable");
