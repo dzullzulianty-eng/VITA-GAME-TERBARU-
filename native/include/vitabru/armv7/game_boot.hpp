@@ -53,8 +53,9 @@ struct GameBootConfig {
  std::uint8_t main_thread_priority{64U};
  std::size_t guest_instruction_budget{1000000U};
  std::string firmware_version{"3.60"};
- // Caller-owned providers must already be loaded and mapped in the same VM.
- // No automatic firmware module bootstrap is claimed by this pipeline.
+ // A small verified firmware HLE catalog is installed automatically for the selected version.
+ // Caller-owned module providers must already be loaded and mapped in the same VM;
+ // full firmware-module discovery/bootstrap is not implemented.
  std::vector<SceModuleImage> preloaded_module_providers{};
 };
 
