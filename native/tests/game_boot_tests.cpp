@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <zlib.h>
 using namespace vitabru::armv7;
 namespace {
 struct Failure:std::runtime_error{using std::runtime_error::runtime_error;};
@@ -50,6 +51,42 @@ std::vector<std::uint8_t> make_guest_elf(std::uint32_t svc_token,bool exception=
 void write_file(const std::filesystem::path&p,const std::vector<std::uint8_t>&bytes){
  std::filesystem::create_directories(p.parent_path());std::ofstream f(p,std::ios::binary);
  f.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));if(!f)throw Failure("fixture write failed");
+}
+struct ArchiveFile { std::string name; std::vector<std::uint8_t> bytes; };
+void append16(std::vector<std::uint8_t>&b,std::uint16_t v){const auto p=b.size();b.resize(p+2U);put16(b,p,v);}
+void append32(std::vector<std::uint8_t>&b,std::uint32_t v){const auto p=b.size();b.resize(p+4U);put32(b,p,v);}
+std::vector<std::uint8_t> make_stored_zip(const std::vector<ArchiveFile>&files){
+ struct Record{ArchiveFile file;std::uint32_t crc{},offset{};};
+ std::vector<Record> records;std::vector<std::uint8_t> out;
+ for(const auto& file:files){
+  Record r;r.file=file;r.offset=static_cast<std::uint32_t>(out.size());
+  r.crc=static_cast<std::uint32_t>(::crc32(0L,file.bytes.data(),static_cast<uInt>(file.bytes.size())));
+  append32(out,0x04034B50U);append16(out,20U);append16(out,0x0800U);append16(out,0U);
+  append16(out,0U);append16(out,0U);append32(out,r.crc);
+  append32(out,static_cast<std::uint32_t>(file.bytes.size()));
+  append32(out,static_cast<std::uint32_t>(file.bytes.size()));
+  append16(out,static_cast<std::uint16_t>(file.name.size()));append16(out,0U);
+  out.insert(out.end(),file.name.begin(),file.name.end());
+  out.insert(out.end(),file.bytes.begin(),file.bytes.end());records.push_back(std::move(r));
+ }
+ const std::uint32_t central_offset=static_cast<std::uint32_t>(out.size());
+ for(const auto&r:records){
+  append32(out,0x02014B50U);append16(out,static_cast<std::uint16_t>((3U<<8U)|20U));
+  append16(out,20U);append16(out,0x0800U);append16(out,0U);
+  append16(out,0U);append16(out,0U);append32(out,r.crc);
+  append32(out,static_cast<std::uint32_t>(r.file.bytes.size()));
+  append32(out,static_cast<std::uint32_t>(r.file.bytes.size()));
+  append16(out,static_cast<std::uint16_t>(r.file.name.size()));
+  append16(out,0U);append16(out,0U);append16(out,0U);append16(out,0U);
+  append32(out,static_cast<std::uint32_t>(0100644U<<16U));append32(out,r.offset);
+  out.insert(out.end(),r.file.name.begin(),r.file.name.end());
+ }
+ const std::uint32_t central_size=static_cast<std::uint32_t>(out.size())-central_offset;
+ append32(out,0x06054B50U);append16(out,0U);append16(out,0U);
+ append16(out,static_cast<std::uint16_t>(records.size()));
+ append16(out,static_cast<std::uint16_t>(records.size()));
+ append32(out,central_size);append32(out,central_offset);append16(out,0U);
+ return out;
 }
 struct AppFixture{
  std::filesystem::path root;
@@ -131,6 +168,30 @@ void test_guest_module_entry_trampoline_runs_cpu_instructions(){
  CHECK(threads.find(thread.thread_id)->state==KernelThreadState::Ready);
 }
 
+void test_zip_archive_import_hands_off_to_existing_boot_pipeline(){
+ PhysicalMemory physical;VirtualMemory vm(physical);SceHleRegistry hle;
+ const auto reg=hle.register_context_function(0x1111U,"ArchiveBootTest",1U,0x2222U,
+  [](HleCallContext&){return 77;});
+ CHECK(reg);
+ const auto stamp=std::chrono::steady_clock::now().time_since_epoch().count();
+ const auto root=std::filesystem::temp_directory_path()/("vitabru-archive-boot-"+std::to_string(stamp));
+ std::filesystem::create_directories(root);
+ const auto archive=root/"owned-homebrew.zip";
+ write_file(archive,make_stored_zip({
+  {"Bundle/sce_sys/param.sfo",make_sfo()},
+  {"Bundle/eboot.bin",make_guest_elf(reg.dispatch_token)}
+ }));
+ GameBootPipeline pipeline(physical,vm,hle);
+ const auto result=pipeline.boot_archive(archive,root/"installed",config());
+ CHECK(result);
+ CHECK(result.installation.application.title_id=="VBRU00042");
+ CHECK(result.boot.stage==BootStage::Exited);
+ CHECK(result.boot.exit_code==42U);
+ CHECK(std::filesystem::is_regular_file(result.installation.application.executable_path));
+ CHECK(physical.region_count()==0U);CHECK(vm.mapping_count()==0U);
+ std::error_code ignored;std::filesystem::remove_all(root,ignored);
+}
+
 void test_illegal_new_boot_without_reset_is_rejected(){
  PhysicalMemory physical;VirtualMemory vm(physical);SceHleRegistry hle;
  GameBootPipeline boot(physical,vm,hle);
@@ -146,6 +207,7 @@ int main(){
   {"homebrew ELF guest boot/HLE/exit",test_homebrew_elf_boot_runs_guest_hle_and_exit},
   {"boot rollback and retry",test_stack_conflict_rolls_back_and_pipeline_can_retry},
   {"guest exception rollback",test_guest_exception_faults_and_rolls_back},
+  {"ZIP archive import and boot pipeline handoff",test_zip_archive_import_hands_off_to_existing_boot_pipeline},
   {"illegal repeated boot transition",test_illegal_new_boot_without_reset_is_rejected},
   {"guest module entry trampoline",test_guest_module_entry_trampoline_runs_cpu_instructions}
  };
