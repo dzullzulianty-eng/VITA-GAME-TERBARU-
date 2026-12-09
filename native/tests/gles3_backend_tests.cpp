@@ -54,6 +54,7 @@ void fake_gen(gl::Size count, gl::UInt* ids) {
 }
 void fake_delete(gl::Size, const gl::UInt*) {}
 void fake_bind(gl::Enum, gl::UInt) {}
+void fake_bind_vertex_array(gl::UInt) {}
 gl::Enum fake_check_framebuffer(gl::Enum) { return fake.framebuffer_status; }
 void fake_framebuffer_texture(gl::Enum,gl::Enum,gl::Enum,gl::UInt,gl::Int) {}
 void fake_framebuffer_renderbuffer(gl::Enum,gl::Enum,gl::Enum,gl::UInt) {}
@@ -85,7 +86,8 @@ void fake_get_shaderiv(gl::UInt,gl::Enum name,gl::Int* value) {
     *value = name==0x8B81U ? 1 : 0;
 }
 void fake_get_shader_log(gl::UInt,gl::Size,gl::Size* length,gl::Char* log) {
-    if(length)*length=0;if(log)log[0]='\0';
+    if(length) *length=0;
+    if(log) log[0]='\0';
 }
 void fake_delete_shader(gl::UInt) {}
 gl::UInt fake_create_program() { return fake.next_id++; }
@@ -96,7 +98,8 @@ void fake_get_programiv(gl::UInt,gl::Enum name,gl::Int* value) {
     *value = name==0x8B82U ? 1 : 0;
 }
 void fake_get_program_log(gl::UInt,gl::Size,gl::Size* length,gl::Char* log) {
-    if(length)*length=0;if(log)log[0]='\0';
+    if(length) *length=0;
+    if(log) log[0]='\0';
 }
 void fake_delete_program(gl::UInt) {}
 void fake_use_program(gl::UInt) {}
@@ -142,7 +145,7 @@ Gles3Api fake_api() {
     api.delete_program=&fake_delete_program;api.use_program=&fake_use_program;
     api.get_uniform_location=&fake_uniform_location;api.uniform1i=&fake_uniform1i;
     api.gen_vertex_arrays=&fake_gen;api.delete_vertex_arrays=&fake_delete;
-    api.bind_vertex_array=&fake_bind;api.gen_buffers=&fake_gen;api.delete_buffers=&fake_delete;
+    api.bind_vertex_array=&fake_bind_vertex_array;api.gen_buffers=&fake_gen;api.delete_buffers=&fake_delete;
     api.bind_buffer=&fake_bind;api.buffer_data=&fake_buffer_data;
     api.enable_vertex_attrib_array=&fake_enable_attrib;api.disable_vertex_attrib_array=&fake_disable_attrib;
     api.vertex_attrib_pointer=&fake_attrib_pointer;

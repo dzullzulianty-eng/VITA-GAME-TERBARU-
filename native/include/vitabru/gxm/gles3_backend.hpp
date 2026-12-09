@@ -250,6 +250,7 @@ private:
     gl::UInt present_program_{};
     gl::Int present_sampler_location_{-1};
     gl::UInt present_vertex_array_{};
+    gl::UInt guest_vertex_array_{};
     gl::UInt present_vertex_buffer_{};
     gl::UInt index_buffer_{};
     std::array<gl::UInt, kMaximumVertexStreams> stream_buffers_{};

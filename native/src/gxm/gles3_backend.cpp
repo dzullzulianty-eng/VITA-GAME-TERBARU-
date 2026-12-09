@@ -393,10 +393,11 @@ void main() {
     }
 
     api_.gen_vertex_arrays(1, &present_vertex_array_);
+    api_.gen_vertex_arrays(1, &guest_vertex_array_);
     api_.gen_buffers(1, &present_vertex_buffer_);
     api_.gen_buffers(1, &index_buffer_);
     api_.gen_buffers(static_cast<gl::Size>(stream_buffers_.size()), stream_buffers_.data());
-    if (present_vertex_array_ == 0U || present_vertex_buffer_ == 0U || index_buffer_ == 0U ||
+    if (present_vertex_array_ == 0U || guest_vertex_array_ == 0U || present_vertex_buffer_ == 0U || index_buffer_ == 0U ||
         std::any_of(stream_buffers_.begin(), stream_buffers_.end(),
                     [](gl::UInt id) { return id == 0U; })) {
         (void)fail(Error::OutOfMemory, "GLES failed to allocate renderer VAO/VBO objects");
@@ -474,6 +475,10 @@ void Gles3Backend::destroy_gl_resources() noexcept {
     if (present_vertex_array_ != 0U) {
         api_.delete_vertex_arrays(1, &present_vertex_array_);
         present_vertex_array_ = 0U;
+    }
+    if (guest_vertex_array_ != 0U) {
+        api_.delete_vertex_arrays(1, &guest_vertex_array_);
+        guest_vertex_array_ = 0U;
     }
     if (present_program_ != 0U) {
         api_.delete_program(present_program_);
@@ -884,7 +889,7 @@ Error Gles3Backend::submit_scene(const ScenePacket& scene,
             }
         }
 
-        api_.bind_vertex_array(present_vertex_array_);
+        api_.bind_vertex_array(guest_vertex_array_);
         for (const gl::UInt previous : enabled_attributes_) {
             api_.disable_vertex_attrib_array(previous);
         }
