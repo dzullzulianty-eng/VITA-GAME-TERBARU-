@@ -699,7 +699,7 @@ FirmwareInstallResult PupFirmwareInstaller::install(
         bool decoded = false;
         try {
             decoded = decoder.decode_partition_chunk(
-                pup_path, partition, decoded_stream, remaining_size, decode_error);
+                pup_path, partition, decoded_stream, decode_error);
         } catch (const std::exception& exception) {
             decode_error = exception.what();
         } catch (...) {
