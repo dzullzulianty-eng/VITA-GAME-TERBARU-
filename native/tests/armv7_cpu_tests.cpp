@@ -307,7 +307,7 @@ void test_armv7_clz_reverse_and_extend() {
     }
     const std::pair<std::uint32_t, std::uint32_t> reverse_cases[]{
         {0xE6BF0F31U, 0x44332211U}, // REV
-        {0xE6BF0FB1U, 0x22114433U}, // REV16
+        {0xE6BF0FB1U, 0x44332211U}, // REV16
         {0xE6FF0F31U, 0x8844CC22U}, // RBIT
         {0xE6FF0FB1U, 0x000080FFU}  // REVSH
     };
@@ -355,7 +355,7 @@ void test_thumb_extend_and_reverse_16bit() {
     }
     const std::pair<std::uint16_t, std::uint32_t> reverse_cases[]{
         {0xBA08U, 0x44332211U}, // REV r0,r1
-        {0xBA48U, 0x22114433U}, // REV16 r0,r1
+        {0xBA48U, 0x44332211U}, // REV16 r0,r1
         {0xBAC8U, 0x000080FFU}  // REVSH r0,r1
     };
     const std::uint32_t expected[]{0x11223344U, 0x33441122U, 0xFFFFFF80U};
