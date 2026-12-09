@@ -78,6 +78,10 @@ See docs/KERNEL_RUNTIME_STAGE6C.md.
 
 See docs/GXM_STAGE7A.md for the implemented API subset, safety rules, tests, and remaining work.
 
+## CPU-B follow-up — A32/T32 extension
+
+The Stage 16 CPU decoder has been extended with A32 and Thumb-2 bitfield insert/extract instructions, signed saturating arithmetic, wide Thumb branches, and a bounded Thumb-2 immediate-offset word/byte/halfword load-store subset. See docs/ARM_CPU_STAGE_B2_BITFIELDS_SATURATION_BRANCH.md for the implementation scope and regression tests. This is a partial decoder expansion; it does not claim complete ARMv7-A/T32 conformance.
+
 ## Current limitations
 
 This is still not a complete PS Vita emulator and cannot yet promise commercial game compatibility or prevent all blank screens/crashes.

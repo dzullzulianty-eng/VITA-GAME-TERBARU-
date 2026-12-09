@@ -414,6 +414,237 @@ void test_thumb2_blx_aligns_pc_relative_base() {
     REQUIRE(!cpu.thumb_state());
     REQUIRE(cpu.register_value(14U) == 0x107U);
 }
+void test_armv7_bitfield_and_saturating_families() {
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE7CF0411U); // BFI r0,r1,#8,#8
+        Armv7Cpu cpu(memory); cpu.set_register(0U, 0xFFFFFFFFU); cpu.set_register(1U, 0x12345678U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xFFFF78FFU);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE7CF041FU); // BFC r0,#8,#8
+        Armv7Cpu cpu(memory); cpu.set_register(0U, 0xFFFFFFFFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xFFFF00FFU);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE7E70451U); // UBFX r0,r1,#8,#8
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0x12345678U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x56U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE7A70451U); // SBFX r0,r1,#8,#8
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0x12348000U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xFFFFFF80U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE1020051U); // QADD r0,r1,r2
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0x7FFFFFFFU); cpu.set_register(2U, 1U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x7FFFFFFFU);
+        REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE1420051U); // QDADD r0,r1,r2
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0U); cpu.set_register(2U, 0x7FFFFFFFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x7FFFFFFFU);
+        REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE1220051U); // QSUB r0,r1,r2
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0x80000000U); cpu.set_register(2U, 1U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x80000000U);
+        REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE1620051U); // QDSUB r0,r1,r2
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0x80000000U); cpu.set_register(2U, 0x7FFFFFFFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x80000000U);
+        REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE7A10FD1U); // invalid SBFX r0,r1,#31,#2
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0xFFFFFFFFU);
+        REQUIRE(cpu.step().status == StepStatus::ExceptionTaken);
+        REQUIRE(cpu.mode() == CpuMode::Undefined);
+    }
+}
+void test_thumb2_wide_branch_bitfield_and_saturating_families() {
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF000U, 0xB802U); // B.W +4
+        put_thumb(memory, 0x104U, 0x2001U); // skipped
+        put_thumb(memory, 0x108U, 0x2002U); // target
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.pc() == 0x108U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 2U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF000U, 0x8002U); // BEQ.W +4
+        put_thumb(memory, 0x104U, 0x2001U);
+        put_thumb(memory, 0x108U, 0x2002U);
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        cpu.set_cpsr_value(cpu.cpsr_value() | cpsr::Z);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.pc() == 0x108U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 2U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF000U, 0x8002U); // BEQ.W not taken
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        REQUIRE(cpu.step().status == StepStatus::ConditionFailed);
+        REQUIRE(cpu.pc() == 0x104U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF363U, 0x0200U); // BFI r2,r3,#0,#1
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        cpu.set_register(2U, 0xFFFFFFFEU); cpu.set_register(3U, 1U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(2U) == 0xFFFFFFFFU);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF36FU, 0x0842U); // BFC r8,#1,#2
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(8U, 0xFFFFFFFFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(8U) == 0xFFFFFFF9U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF3C3U, 0x1207U); // UBFX r2,r3,#4,#8
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(3U, 0x1234U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(2U) == 0x23U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF347U, 0x16C8U); // SBFX r6,r7,#7,#9
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(7U, 0x8000U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(6U) == 0xFFFFFF00U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xFA82U, 0xF081U); // QADD r0,r1,r2
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        cpu.set_register(1U, 0x7FFFFFFFU); cpu.set_register(2U, 1U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x7FFFFFFFU);
+        REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xFA82U, 0xF0A1U); // QSUB r0,r1,r2
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        cpu.set_register(1U, 0x80000000U); cpu.set_register(2U, 1U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x80000000U);
+        REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xFA82U, 0xF091U); // QDADD r0,r1,r2
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        cpu.set_register(1U, 0U); cpu.set_register(2U, 0x7FFFFFFFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x7FFFFFFFU);
+        REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xFA82U, 0xF0B1U); // QDSUB r0,r1,r2
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        cpu.set_register(1U, 0x80000000U); cpu.set_register(2U, 0x7FFFFFFFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x80000000U);
+        REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+    }
+ }
+void test_thumb2_immediate_load_store_families() {
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF8D1U, 0x0004U); // LDR.W r0,[r1,#4]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(1U, 0x2000U);
+        memory.write32(0x2004U, 0xCAFEBABEU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xCAFEBABEU);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF8C1U, 0x2008U); // STR.W r2,[r1,#8]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(1U, 0x2000U);
+        cpu.set_register(2U, 0x12345678U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(memory.read32(0x2008U) == 0x12345678U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF894U, 0x3005U); // LDRB.W r3,[r4,#5]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(4U, 0x2000U);
+        memory.write8(0x2005U, 0xA5U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(3U) == 0xA5U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF8ABU, 0xA00CU); // STRH.W r10,[r11,#12]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(11U, 0x2000U);
+        cpu.set_register(10U, 0x1234ABCDU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(memory.read16(0x200CU) == 0xABCDU);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF887U, 0x6006U); // STRB.W r6,[r7,#6]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        cpu.set_register(7U, 0x2000U); cpu.set_register(6U, 0xABCDEF42U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(memory.read8(0x2006U) == 0x42U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF8B9U, 0x800AU); // LDRH.W r8,[r9,#10]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(9U, 0x2000U);
+        memory.write16(0x200AU, 0xBEEFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(8U) == 0xBEEFU);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF991U, 0x0002U); // LDRSB.W r0,[r1,#2]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(1U, 0x2000U);
+        memory.write8(0x2002U, 0x80U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xFFFFFF80U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF9B3U, 0x2004U); // LDRSH.W r2,[r3,#4]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(3U, 0x2000U);
+        memory.write16(0x2004U, 0x8001U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(2U) == 0xFFFF8001U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF8DFU, 0x4020U); // LDR.W r4,[PC,#0x20]
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        memory.write32(0x124U, 0xBADC0DEU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(4U) == 0xBADC0DEU);
+    }
+}
 void test_vfp_d16_register_aliases_and_reset() {
     AddressSpace memory; map_ram(memory);
     Armv7Cpu cpu(memory);
@@ -734,6 +965,9 @@ int main() {
         {"Thumb extend and reverse 16-bit",test_thumb_extend_and_reverse_16bit},
         {"Thumb-2 immediate and CLZ instructions",test_thumb2_immediate_and_clz_instructions},
         {"Thumb-2 BLX aligned PC base",test_thumb2_blx_aligns_pc_relative_base},
+        {"ARMv7 bitfield and saturating families",test_armv7_bitfield_and_saturating_families},
+        {"Thumb-2 wide branch, bitfield and saturating families",test_thumb2_wide_branch_bitfield_and_saturating_families},
+        {"Thumb-2 immediate load/store families",test_thumb2_immediate_load_store_families},
         {"condition-code truth table",test_condition_code_truth_table},
         {"arithmetic flag edges",test_arithmetic_flag_edges},
         {"Thumb high-register destination decode",test_thumb_high_register_destination_decode},

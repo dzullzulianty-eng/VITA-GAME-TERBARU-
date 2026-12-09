@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <limits>
 
 namespace vitabru::armv7 {
 namespace {
@@ -59,6 +60,38 @@ StepStatus Armv7Cpu::execute_thumb32(std::uint16_t first_half, std::uint16_t sec
             }
             return StepStatus::Executed;
         }
+        if ((second_half & 0xD000U) == 0x9000U) { // B.W
+            const std::uint32_t sign = (first_half >> 10U) & 1U;
+            const std::uint32_t imm10 = first_half & 0x03FFU;
+            const std::uint32_t j1 = (second_half >> 13U) & 1U;
+            const std::uint32_t j2 = (second_half >> 11U) & 1U;
+            const std::uint32_t i1 = (~(j1 ^ sign)) & 1U;
+            const std::uint32_t i2 = (~(j2 ^ sign)) & 1U;
+            const std::uint32_t encoded = (sign << 24U) | (i1 << 23U) | (i2 << 22U) |
+                                          (imm10 << 12U) | ((second_half & 0x07FFU) << 1U);
+            const std::int32_t displacement = sign_extend_25(encoded);
+            pc_ = static_cast<std::uint32_t>(
+                static_cast<std::int64_t>(current_address + 4U) + displacement) & ~1U;
+            return StepStatus::Executed;
+        }
+        if ((second_half & 0xD000U) == 0x8000U) { // B<cond>.W
+            const unsigned condition = (first_half >> 6U) & 0xFU;
+            if (condition >= 0xEU) return undefined();
+            if (!condition_passed(static_cast<std::uint8_t>(condition), cpsr_))
+                return StepStatus::ConditionFailed;
+            const std::uint32_t sign = (first_half >> 10U) & 1U;
+            const std::uint32_t j1 = (second_half >> 13U) & 1U;
+            const std::uint32_t j2 = (second_half >> 11U) & 1U;
+            const std::uint32_t imm6 = first_half & 0x003FU;
+            const std::uint32_t imm11 = second_half & 0x07FFU;
+            const std::uint32_t encoded = (sign << 20U) | (j2 << 19U) | (j1 << 18U) |
+                                          (imm6 << 12U) | (imm11 << 1U);
+            const std::int32_t displacement = static_cast<std::int32_t>(
+                (encoded ^ 0x00100000U) - 0x00100000U);
+            pc_ = static_cast<std::uint32_t>(
+                static_cast<std::int64_t>(current_address + 4U) + displacement) & ~1U;
+            return StepStatus::Executed;
+        }
     }
 
     // Thumb-2 MOVW/MOVT, ADDW and SUBW.
@@ -98,6 +131,137 @@ StepStatus Armv7Cpu::execute_thumb32(std::uint16_t first_half, std::uint16_t sec
             return undefined();
         registers_[rd] = static_cast<std::uint32_t>(std::countl_zero(registers_[source_second]));
         return StepStatus::Executed;
+    }
+
+    // Thumb-2 QADD/QDADD/QSUB/QDSUB.
+    if ((first_half & 0xFFF0U) == 0xFA80U &&
+        (second_half & 0xF0C0U) == 0xF080U) {
+        const unsigned rn = first_half & 0xFU;
+        const unsigned rd = (second_half >> 8U) & 0xFU;
+        const unsigned rm = second_half & 0xFU;
+        const unsigned operation = (second_half >> 4U) & 0x3U;
+        if (rn >= 13U || rd >= 13U || rm >= 13U) return undefined();
+
+        const auto saturate = [](std::int64_t value, bool& saturated) noexcept {
+            constexpr std::int64_t minimum = std::numeric_limits<std::int32_t>::min();
+            constexpr std::int64_t maximum = std::numeric_limits<std::int32_t>::max();
+            if (value < minimum) { saturated = true; return static_cast<std::int32_t>(minimum); }
+            if (value > maximum) { saturated = true; return static_cast<std::int32_t>(maximum); }
+            return static_cast<std::int32_t>(value);
+        };
+        bool saturated = false;
+        const std::int64_t first = static_cast<std::int32_t>(registers_[rm]);
+        const std::int64_t second = static_cast<std::int32_t>(registers_[rn]);
+        const std::int32_t doubled = (operation == 1U || operation == 3U)
+            ? saturate(second * 2, saturated)
+            : static_cast<std::int32_t>(second);
+        const bool subtract = operation >= 2U;
+        const std::int32_t output = saturate(subtract ? first - doubled : first + doubled, saturated);
+        registers_[rd] = static_cast<std::uint32_t>(output);
+        if (saturated) cpsr_ |= cpsr::Q;
+        return StepStatus::Executed;
+    }
+
+    // Thumb-2 BFI/BFC.
+    if ((first_half & 0xFFE0U) == 0xF360U) {
+        const unsigned rn = first_half & 0xFU;
+        const unsigned rd = (second_half >> 8U) & 0xFU;
+        const unsigned lsb = (((second_half >> 12U) & 0x7U) << 2U) |
+                             ((second_half >> 6U) & 0x3U);
+        const unsigned msb = second_half & 0x1FU;
+        if ((second_half & 0x8020U) != 0U || rd >= 13U ||
+            rn == 13U || msb < lsb) return undefined();
+        const unsigned width = msb - lsb + 1U;
+        const std::uint32_t field_mask = width == 32U ? 0xFFFFFFFFU : ((1U << width) - 1U);
+        const std::uint32_t destination_mask = field_mask << lsb;
+        const std::uint32_t source = rn == 15U ? 0U : registers_[rn];
+        registers_[rd] = (registers_[rd] & ~destination_mask) | ((source & field_mask) << lsb);
+        return StepStatus::Executed;
+    }
+
+    // Thumb-2 UBFX/SBFX.
+    const std::uint16_t extract_class = first_half & 0xFFE0U;
+    if (extract_class == 0xF3C0U || extract_class == 0xF340U) {
+        const unsigned rn = first_half & 0xFU;
+        const unsigned rd = (second_half >> 8U) & 0xFU;
+        const unsigned lsb = (((second_half >> 12U) & 0x7U) << 2U) |
+                             ((second_half >> 6U) & 0x3U);
+        const unsigned width = (second_half & 0x1FU) + 1U;
+        if ((second_half & 0x8020U) != 0U || rn >= 13U || rd >= 13U ||
+            lsb + width > 32U) return undefined();
+        const std::uint32_t field_mask = width == 32U ? 0xFFFFFFFFU : ((1U << width) - 1U);
+        std::uint32_t value = (registers_[rn] >> lsb) & field_mask;
+        if (extract_class == 0xF340U && width < 32U &&
+            (value & (1U << (width - 1U))) != 0U) value |= ~field_mask;
+        registers_[rd] = value;
+        return StepStatus::Executed;
+    }
+
+    // Thumb-2 immediate-offset memory transfers. PC-relative literal access is
+    // accepted only for word LDR; stores never accept PC as their base/source.
+    {
+        enum class Transfer : std::uint8_t {
+            None, StrWord, LdrWord, StrByte, LdrByte, StrHalf, LdrHalf, LdrSignedByte, LdrSignedHalf
+        };
+        Transfer transfer = Transfer::None;
+        const std::uint16_t encoding = first_half & 0xFFF0U;
+        switch (encoding) {
+        case 0xF8C0U: transfer = Transfer::StrWord; break;
+        case 0xF8D0U: transfer = Transfer::LdrWord; break;
+        case 0xF880U: transfer = Transfer::StrByte; break;
+        case 0xF890U: transfer = Transfer::LdrByte; break;
+        case 0xF8A0U: transfer = Transfer::StrHalf; break;
+        case 0xF8B0U: transfer = Transfer::LdrHalf; break;
+        case 0xF990U: transfer = Transfer::LdrSignedByte; break;
+        case 0xF9B0U: transfer = Transfer::LdrSignedHalf; break;
+        default: break;
+        }
+        if (transfer != Transfer::None) {
+            const unsigned rn = first_half & 0xFU;
+            const unsigned rt = (second_half >> 12U) & 0xFU;
+            const std::uint32_t immediate = second_half & 0x0FFFU;
+            const bool word_load = transfer == Transfer::LdrWord;
+            const bool word_access = transfer == Transfer::LdrWord || transfer == Transfer::StrWord;
+            const bool half_access = transfer == Transfer::LdrHalf || transfer == Transfer::StrHalf ||
+                                     transfer == Transfer::LdrSignedHalf;
+            if (rt == 13U || (rt == 15U && !word_load) ||
+                (rn == 15U && !word_load)) return undefined();
+
+            const std::uint32_t base = rn == 15U
+                ? ((current_address + 4U) & ~3U)
+                : registers_[rn];
+            const std::uint32_t address = base + immediate;
+            if (word_access && !check_data_alignment(address, 4U, current_address, result)) {
+                result.exception = CpuException::DataAbort;
+                return StepStatus::ExceptionTaken;
+            }
+            if (half_access && !check_data_alignment(address, 2U, current_address, result)) {
+                result.exception = CpuException::DataAbort;
+                return StepStatus::ExceptionTaken;
+            }
+
+            if (transfer == Transfer::StrWord) {
+                memory_.write32(address, registers_[rt], memory_privilege());
+            } else if (transfer == Transfer::LdrWord) {
+                const std::uint32_t value = memory_.read32(address, memory_privilege());
+                if (rt == 15U) write_pc(value, true); else registers_[rt] = value;
+            } else if (transfer == Transfer::StrByte) {
+                memory_.write8(address, static_cast<std::uint8_t>(registers_[rt]), memory_privilege());
+            } else if (transfer == Transfer::LdrByte) {
+                registers_[rt] = memory_.read8(address, memory_privilege());
+            } else if (transfer == Transfer::StrHalf) {
+                memory_.write16(address, static_cast<std::uint16_t>(registers_[rt]), memory_privilege());
+            } else if (transfer == Transfer::LdrHalf) {
+                registers_[rt] = memory_.read16(address, memory_privilege());
+            } else if (transfer == Transfer::LdrSignedByte) {
+                registers_[rt] = static_cast<std::uint32_t>(
+                    static_cast<std::int32_t>(static_cast<std::int8_t>(memory_.read8(address, memory_privilege()))));
+            } else if (transfer == Transfer::LdrSignedHalf) {
+                registers_[rt] = static_cast<std::uint32_t>(
+                    static_cast<std::int32_t>(static_cast<std::int16_t>(memory_.read16(address, memory_privilege()))));
+            }
+            return StepStatus::Executed;
+        }
     }
 
     return undefined();

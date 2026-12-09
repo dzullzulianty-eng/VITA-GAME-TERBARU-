@@ -106,6 +106,65 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
         raise_svc(current_address, false); result.exception = CpuException::SupervisorCall;
         result.detail = "ARM SVC instruction"; return StepStatus::ExceptionTaken;
     }
+    // A32 signed saturating arithmetic (QADD/QSUB/QDADD/QDSUB).
+    if ((opcode & 0x0F9000F0U) == 0x01000050U) {
+        const unsigned operation = (opcode >> 21U) & 0x3U;
+        const unsigned rn = (opcode >> 16U) & 0xFU;
+        const unsigned rd = (opcode >> 12U) & 0xFU;
+        const unsigned rm = opcode & 0xFU;
+        if (rn == 15U || rd == 15U || rm == 15U) return undefined();
+
+        const auto saturate = [](std::int64_t value, bool& saturated) noexcept {
+            constexpr std::int64_t minimum = std::numeric_limits<std::int32_t>::min();
+            constexpr std::int64_t maximum = std::numeric_limits<std::int32_t>::max();
+            if (value < minimum) { saturated = true; return static_cast<std::int32_t>(minimum); }
+            if (value > maximum) { saturated = true; return static_cast<std::int32_t>(maximum); }
+            return static_cast<std::int32_t>(value);
+        };
+        bool saturated = false;
+        const std::int64_t first = static_cast<std::int32_t>(registers_[rm]);
+        const std::int64_t second = static_cast<std::int32_t>(registers_[rn]);
+        const std::int32_t rhs = operation >= 2U
+            ? saturate(second * 2, saturated)
+            : static_cast<std::int32_t>(second);
+        const bool subtract = operation == 1U || operation == 3U;
+        const std::int32_t output = saturate(subtract ? first - rhs : first + rhs, saturated);
+        registers_[rd] = static_cast<std::uint32_t>(output);
+        if (saturated) cpsr_ |= cpsr::Q;
+        return StepStatus::Executed;
+    }
+
+    // A32 bitfield insert/clear and signed/unsigned bitfield extract.
+    const std::uint32_t bitfield_encoding = opcode & 0x0FE00070U;
+    if (bitfield_encoding == 0x07C00010U) { // BFI / BFC
+        const unsigned msb = (opcode >> 16U) & 0x1FU;
+        const unsigned rd = (opcode >> 12U) & 0xFU;
+        const unsigned lsb = (opcode >> 7U) & 0x1FU;
+        const unsigned rn = opcode & 0xFU;
+        if (rd == 15U || msb < lsb) return undefined();
+        const unsigned width = msb - lsb + 1U;
+        const std::uint32_t field_mask = width == 32U ? 0xFFFFFFFFU : ((1U << width) - 1U);
+        const std::uint32_t destination_mask = field_mask << lsb;
+        const std::uint32_t source = rn == 15U ? 0U : registers_[rn];
+        registers_[rd] = (registers_[rd] & ~destination_mask) |
+                         ((source & field_mask) << lsb);
+        return StepStatus::Executed;
+    }
+    if (bitfield_encoding == 0x07A00050U || bitfield_encoding == 0x07E00050U) { // SBFX / UBFX
+        const unsigned width_minus_one = (opcode >> 16U) & 0x1FU;
+        const unsigned rd = (opcode >> 12U) & 0xFU;
+        const unsigned lsb = (opcode >> 7U) & 0x1FU;
+        const unsigned rn = opcode & 0xFU;
+        const unsigned width = width_minus_one + 1U;
+        if (rd == 15U || rn == 15U || lsb + width > 32U) return undefined();
+        const std::uint32_t field_mask = width == 32U ? 0xFFFFFFFFU : ((1U << width) - 1U);
+        std::uint32_t value = (registers_[rn] >> lsb) & field_mask;
+        if (bitfield_encoding == 0x07A00050U && width < 32U &&
+            (value & (1U << (width - 1U))) != 0U) value |= ~field_mask;
+        registers_[rd] = value;
+        return StepStatus::Executed;
+    }
+
     // ARMv7 long multiply: UMULL, UMLAL, SMULL and SMLAL.
     if ((opcode & 0x0F8000F0U) == 0x00800090U) {
         const bool signed_multiply = (opcode & (1U << 22U)) != 0U;
