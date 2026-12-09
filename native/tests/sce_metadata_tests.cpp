@@ -93,13 +93,6 @@ void write_bytes(const std::filesystem::path& path, const std::vector<std::uint8
                  static_cast<std::streamsize>(bytes.size()));
     if (!output) throw Failure("could not write test fixture");
 }
-std::vector<std::uint8_t> read_bytes(const std::filesystem::path& path) {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) throw Failure("could not read test fixture");
-    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input),
-                                     std::istreambuf_iterator<char>());
-}
-
 std::vector<std::uint8_t> make_spkg_pup(
     const std::vector<std::uint8_t>& segment,
     std::uint32_t encryption = 3U,
