@@ -69,7 +69,7 @@ private:
 
     [[nodiscard]] StepStatus execute_arm(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
     [[nodiscard]] StepStatus execute_thumb(std::uint16_t opcode, std::uint32_t current_address, StepResult& result);
-    [[nodiscard]] StepStatus execute_thumb_bl_suffix(std::uint16_t first_half, std::uint16_t second_half,
+    [[nodiscard]] StepStatus execute_thumb32(std::uint16_t first_half, std::uint16_t second_half,
                                                       std::uint32_t current_address, StepResult& result);
     void raise_exception(CpuMode target_mode, CpuException exception, std::uint32_t vector_offset,
                          std::uint32_t link_value, bool disable_fiq = false) noexcept;

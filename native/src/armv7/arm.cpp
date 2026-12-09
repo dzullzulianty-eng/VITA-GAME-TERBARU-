@@ -96,6 +96,108 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
         raise_svc(current_address, false); result.exception = CpuException::SupervisorCall;
         result.detail = "ARM SVC instruction"; return StepStatus::ExceptionTaken;
     }
+    // ARMv7 long multiply: UMULL, UMLAL, SMULL and SMLAL.
+    if ((opcode & 0x0F8000F0U) == 0x00800090U) {
+        const bool signed_multiply = (opcode & (1U << 22U)) != 0U;
+        const bool accumulate = (opcode & (1U << 21U)) != 0U;
+        const bool set_flags = (opcode & (1U << 20U)) != 0U;
+        const unsigned rd_hi = (opcode >> 16U) & 0xFU;
+        const unsigned rd_lo = (opcode >> 12U) & 0xFU;
+        const unsigned rs = (opcode >> 8U) & 0xFU;
+        const unsigned rm = opcode & 0xFU;
+        if (rd_hi == 15U || rd_lo == 15U || rd_hi == rd_lo || rs == 15U || rm == 15U)
+            return undefined();
+
+        const std::uint32_t lhs = registers_[rm];
+        const std::uint32_t rhs = registers_[rs];
+        std::uint64_t product = 0U;
+        if (signed_multiply) {
+            const auto signed_lhs = static_cast<std::int64_t>(static_cast<std::int32_t>(lhs));
+            const auto signed_rhs = static_cast<std::int64_t>(static_cast<std::int32_t>(rhs));
+            product = static_cast<std::uint64_t>(signed_lhs * signed_rhs);
+        } else {
+            product = static_cast<std::uint64_t>(lhs) * static_cast<std::uint64_t>(rhs);
+        }
+        if (accumulate) {
+            const std::uint64_t accumulator =
+                (static_cast<std::uint64_t>(registers_[rd_hi]) << 32U) | registers_[rd_lo];
+            product += accumulator;
+        }
+        registers_[rd_lo] = static_cast<std::uint32_t>(product);
+        registers_[rd_hi] = static_cast<std::uint32_t>(product >> 32U);
+        if (set_flags) {
+            cpsr_ &= ~(cpsr::N | cpsr::Z);
+            if ((product & (std::uint64_t{1} << 63U)) != 0U) cpsr_ |= cpsr::N;
+            if (product == 0U) cpsr_ |= cpsr::Z;
+        }
+        return StepStatus::Executed;
+    }
+
+    // ARMv7 CLZ, byte/bit reversal, and sign/zero extension families.
+    if ((opcode & 0x0FFF0FF0U) == 0x016F0F10U) {
+        const unsigned rd = (opcode >> 12U) & 0xFU;
+        const unsigned rm = opcode & 0xFU;
+        if (rd == 15U || rm == 15U) return undefined();
+        registers_[rd] = static_cast<std::uint32_t>(std::countl_zero(registers_[rm]));
+        return StepStatus::Executed;
+    }
+
+    const std::uint32_t reverse_encoding = opcode & 0x0FFF0FF0U;
+    if (reverse_encoding == 0x06BF0F30U || reverse_encoding == 0x06BF0FB0U ||
+        reverse_encoding == 0x06FF0F30U || reverse_encoding == 0x06FF0FB0U) {
+        const unsigned rd = (opcode >> 12U) & 0xFU;
+        const unsigned rm = opcode & 0xFU;
+        if (rd == 15U || rm == 15U) return undefined();
+        const std::uint32_t value = registers_[rm];
+        std::uint32_t output = 0U;
+        if (reverse_encoding == 0x06BF0F30U) {
+            output = ((value & 0x000000FFU) << 24U) |
+                     ((value & 0x0000FF00U) << 8U) |
+                     ((value & 0x00FF0000U) >> 8U) |
+                     ((value & 0xFF000000U) >> 24U);
+        } else if (reverse_encoding == 0x06BF0FB0U) {
+            output = ((value & 0x00FF00FFU) << 8U) |
+                     ((value & 0xFF00FF00U) >> 8U);
+        } else if (reverse_encoding == 0x06FF0F30U) {
+            output = value;
+            output = ((output >> 1U) & 0x55555555U) | ((output & 0x55555555U) << 1U);
+            output = ((output >> 2U) & 0x33333333U) | ((output & 0x33333333U) << 2U);
+            output = ((output >> 4U) & 0x0F0F0F0FU) | ((output & 0x0F0F0F0FU) << 4U);
+            output = ((output >> 8U) & 0x00FF00FFU) | ((output & 0x00FF00FFU) << 8U);
+            output = (output >> 16U) | (output << 16U);
+        } else {
+            const std::uint32_t halfword = ((value & 0xFFU) << 8U) | ((value >> 8U) & 0xFFU);
+            output = (halfword & 0x8000U) != 0U ? (halfword | 0xFFFF0000U) : halfword;
+        }
+        registers_[rd] = output;
+        return StepStatus::Executed;
+    }
+
+    const std::uint32_t extend_encoding = opcode & 0x0FF003F0U;
+    if (extend_encoding == 0x06A00070U || extend_encoding == 0x06B00070U ||
+        extend_encoding == 0x06E00070U || extend_encoding == 0x06F00070U) {
+        const unsigned rd = (opcode >> 12U) & 0xFU;
+        const unsigned rn = (opcode >> 16U) & 0xFU;
+        const unsigned rm = opcode & 0xFU;
+        if (rd == 15U || rm == 15U) return undefined();
+
+        const unsigned rotation = ((opcode >> 10U) & 0x3U) * 8U;
+        const std::uint32_t rotated = rotate_right(registers_[rm], rotation);
+        std::uint32_t extended = 0U;
+        const bool halfword = extend_encoding == 0x06B00070U || extend_encoding == 0x06F00070U;
+        const bool signed_extend = extend_encoding == 0x06A00070U || extend_encoding == 0x06B00070U;
+        if (halfword) {
+            const std::uint32_t half = rotated & 0xFFFFU;
+            extended = signed_extend && (half & 0x8000U) != 0U ? (half | 0xFFFF0000U) : half;
+        } else {
+            const std::uint32_t byte = rotated & 0xFFU;
+            extended = signed_extend && (byte & 0x80U) != 0U ? (byte | 0xFFFFFF00U) : byte;
+        }
+        if (rn != 15U) extended += registers_[rn];
+        registers_[rd] = extended;
+        return StepStatus::Executed;
+    }
+
     if ((opcode & 0x0FC000F0U) == 0x00000090U) {
         const bool accumulate = (opcode & (1U << 21U)) != 0U;
         const bool set_flags = (opcode & (1U << 20U)) != 0U;
