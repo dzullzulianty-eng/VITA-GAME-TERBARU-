@@ -4,7 +4,9 @@ add_library(vitabru_armv7 STATIC
     src/armv7/elf_loader.cpp
     src/armv7/cpu.cpp
     src/armv7/arm.cpp
+    src/armv7/armv7_extended.cpp
     src/armv7/thumb.cpp
+    src/armv7/thumb2.cpp
 )
 
 add_library(VitaBru::Armv7 ALIAS vitabru_armv7)
@@ -49,4 +51,14 @@ if(VITABRU_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(vitabru_elf_loader_tests PRIVATE VitaBru::Armv7)
     target_compile_features(vitabru_elf_loader_tests PRIVATE cxx_std_20)
     add_test(NAME vitabru_elf_loader_tests COMMAND vitabru_elf_loader_tests)
+
+    add_executable(vitabru_armv7_extended_tests tests/armv7_extended_tests.cpp)
+    target_link_libraries(vitabru_armv7_extended_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_armv7_extended_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vitabru_armv7_extended_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(vitabru_armv7_extended_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME vitabru_armv7_extended_tests COMMAND vitabru_armv7_extended_tests)
 endif()

@@ -307,16 +307,16 @@ StepResult Armv7Cpu::step() {
             }
             const std::uint16_t first = memory_.fetch16(current_address, memory_privilege());
             pc_ = current_address + 2U; result.opcode = first; result.instruction_size = 2U;
-            const bool is_bl_prefix = (first & 0xF800U) == 0xF000U;
+            const bool is_thumb32 = (first & 0xF800U) >= 0xE800U;
             bool execute_current = true;
             if (active_it != 0U && !condition_passed(static_cast<std::uint8_t>(active_it >> 4U), cpsr_)) {
                 execute_current = false; status = StepStatus::ConditionFailed;
             }
-            if (is_bl_prefix) {
+            if (is_thumb32) {
                 const std::uint16_t second = memory_.fetch16(pc_, memory_privilege()); pc_ += 2U;
                 result.opcode = (static_cast<std::uint32_t>(first) << 16U) | second;
                 result.instruction_size = 4U;
-                if (execute_current) status = execute_thumb_bl_suffix(first, second, current_address, result);
+                if (execute_current) status = execute_thumb32(first, second, current_address, result);
             } else if (execute_current) status = execute_thumb(first, current_address, result);
             if (active_it != 0U && status != StepStatus::ExceptionTaken && thumb_state()) advance_it_state();
         } else {

@@ -1,0 +1,22 @@
+name: Native ARMv7 CPU tests
+
+on:
+  push:
+    branches:
+      - cpu-armv7-a32-thumb2-completion
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  native-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

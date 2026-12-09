@@ -33,6 +33,12 @@ Note: the official Vita CMake toolchain enables FSELF compression by default unl
 
 See docs/ELF_SELF_LOADER_STAGE3.md.
 
+## Stage 4 — A32 and Thumb-2 interpreter extension
+
+The CPU core now has additional decoders for CLZ, 64-bit long multiply/accumulate, SWP/SWPB, saturating Q arithmetic, REV/REV16/REVSH/RBIT, Thumb-2 32-bit branch forms, MOVW/MOVT, ADDW/SUBW, selected shifted-register ALU operations and immediate-offset load/store forms. A dedicated CTest target and GitHub Actions workflow exercise these additions.
+
+This remains a partial ARMv7-A implementation. The full A32/T32 instruction space, VFPv3, NEON, CP15/MMU/TLB, exclusive-monitor behavior across multiple cores, timing, and exhaustive architectural conformance are not implemented. See docs/ARMV7_A32_THUMB2_STAGE4.md for the exact scope and validation commands.
+
 ## Current limitations
 
 No full ARMv7/NEON implementation, CP15/MMU/TLB, Vita firmware process map, relocations, NID resolver, kernel/HLE, thread scheduler, SGX543 command processor, shader translation, Vulkan backend, audio/input service, firmware manager, VPK/PKG installer, Android UI/JNI or APK assembly is present yet. Passing native unit tests does not imply game compatibility.

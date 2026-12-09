@@ -5,10 +5,6 @@
 
 namespace vitabru::armv7 {
 namespace {
-[[nodiscard]] constexpr std::int32_t sign_extend_25(std::uint32_t value) noexcept {
-    value &= 0x01FFFFFFU;
-    return static_cast<std::int32_t>((value ^ 0x01000000U) - 0x01000000U);
-}
 [[nodiscard]] constexpr std::int32_t sign_extend_11(std::uint32_t value) noexcept {
     value &= 0x7FFU;
     return static_cast<std::int32_t>((value ^ 0x400U) - 0x400U);
@@ -17,30 +13,6 @@ namespace {
     value &= 0xFFU;
     return static_cast<std::int32_t>((value ^ 0x80U) - 0x80U);
 }
-}
-StepStatus Armv7Cpu::execute_thumb_bl_suffix(std::uint16_t first_half, std::uint16_t second_half,
-                                              std::uint32_t current_address, StepResult& result) {
-    const std::uint16_t suffix = second_half & 0xF800U;
-    const bool bl = suffix == 0xF800U, blx = suffix == 0xE800U;
-    if (!bl && !blx) {
-        raise_undefined(current_address); result.exception = CpuException::UndefinedInstruction;
-        result.detail = "Unsupported Thumb-2 32-bit instruction (only BL/BLX pair is implemented)";
-        return StepStatus::ExceptionTaken;
-    }
-    const std::uint32_t sign = (first_half >> 10U) & 1U;
-    const std::uint32_t imm10 = first_half & 0x03FFU;
-    const std::uint32_t j1 = (second_half >> 13U) & 1U, j2 = (second_half >> 11U) & 1U;
-    const std::uint32_t i1 = (~(j1 ^ sign)) & 1U, i2 = (~(j2 ^ sign)) & 1U;
-    const std::uint32_t low = bl ? ((second_half & 0x07FFU) << 1U)
-                                 : (((second_half >> 1U) & 0x03FFU) << 2U);
-    const std::uint32_t encoded = (sign << 24U) | (i1 << 23U) | (i2 << 22U) | (imm10 << 12U) | low;
-    const std::int32_t displacement = sign_extend_25(encoded);
-    const std::uint32_t target = static_cast<std::uint32_t>(
-        static_cast<std::int64_t>(current_address) + 4LL + displacement);
-    registers_[14] = (current_address + 4U) | 1U;
-    if (blx) { cpsr_ &= ~(cpsr::T | cpsr::ITMask); pc_ = target & ~3U; }
-    else { cpsr_ |= cpsr::T; pc_ = target & ~1U; }
-    return StepStatus::Executed;
 }
 StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_address, StepResult& result) {
     auto undefined = [this, current_address, &result]() {
