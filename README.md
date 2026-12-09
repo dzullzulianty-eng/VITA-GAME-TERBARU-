@@ -1,6 +1,6 @@
 # VITA BRU
 
-Android-first PlayStation Vita emulator foundation using a native C++20 core. The repository currently contains an ARMv7 interpreter subset, software physical/virtual memory, a bounded ELF/SELF loader, SCE module metadata parsing, import linking, an explicit HLE dispatch registry, an early kernel runtime, and a first GXM guest front end/command-recording contract. It is not yet a complete or runnable PS Vita emulator: there is no real GPU backend, full firmware/HLE implementation, isolated process MMU, Android application, or APK.
+Android-first PlayStation Vita emulator foundation using a native C++20 core. The repository contains an ARMv7 interpreter subset, software physical/virtual memory, a bounded ELF/SELF loader, SCE module metadata parsing and linking, explicit HLE dispatch, an early kernel runtime, a GXM guest command front end, and a first OpenGL ES 3 backend with a 0.75x internal render scale. It is not yet a complete or runnable PS Vita emulator: shader translation, Vita surface/texture decoding, full firmware/HLE, isolated process MMU, Android EGL/JNI application integration, and APK packaging remain incomplete.
 
 ## Stage 1 — ARMv7 CPU interpreter
 
@@ -85,7 +85,7 @@ This is still not a complete PS Vita emulator and cannot yet promise commercial 
 - CPU: ARMv7/Thumb remains a subset; CPU-C adds bounded A32 VFPv3-D16 scalar operations and CPU-D adds a bounded A32 integer NEON subset. CP15, hardware MMU/TLB behavior, cycle accuracy and many exception semantics remain missing.
 - Kernel/runtime: process records share one VirtualMemory; process address-space isolation, preemption, blocking wait queues, timeouts, priority inheritance, TLS, full syscall/HLE coverage and verified firmware NID databases remain missing.
 - Modules/filesystem: Stage 13 adds bounded ZIP/VPK import for already-readable application folders. Firmware discovery, application file-system services, VPK signature verification, retail PKG installation and package-specific services remain incomplete.
-- Graphics: Stage 7A now has a validated GXM guest front end and backend contract, but still has no OpenGL ES/Vulkan renderer, GXP/USSE shader translation, vertex attribute fetch validation, texture/surface decoding, synchronization/display queue or framebuffer presentation. Stage 7A does not yet fix GPU black screens.
+- Graphics: Stage 14 adds a bounded OpenGL ES 3 backend, off-screen color/depth targets, translated-shader registration, indexed draws, checked vertex-stream snapshots and explicit framebuffer presentation. Default internal rendering is 0.75x in each dimension (56.25% of full-resolution pixels), with linear upscale and aspect-ratio fit. This backend is not a GXP/USSE translator: guest programs must be translated and registered separately. Vita PBE/ZLS color/depth surface backing, texture formats/swizzles/compression, palettes, uniforms, broader pipeline state, synchronization and guest display-queue semantics are not yet implemented; non-null unsupported guest surface records fail explicitly. Android EGL lifecycle/JNI and window-surface integration are also not yet in the repository. Native tests use a mock GLES dispatch and do not measure Mali/Helio performance or prove game rendering.
 - Platform: no Android UI/JNI integration, audio/input backend or APK packaging is present.
 - Loader: only documented ELF/SELF profiles and selected relocation codes are supported; encrypted retail SELF, unsupported relocation variants, branch veneers/interworking and TLS remain unsupported. ZIP import does not decrypt or bypass retail package protection.
 
@@ -111,38 +111,26 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
     │   ├── VIRTUAL_MEMORY_STAGE2.md
     │   ├── ELF_SELF_LOADER_STAGE3.md
     │   ├── ELF_SELF_LOADER_STAGE4.md
-    │   └── SCE_MODULE_LINKER_STAGE5.md
+    │   ├── SCE_MODULE_LINKER_STAGE5.md
+    │   └── GXM_GLES3_RENDERER_STAGE14.md
     └── native/
         ├── CMakeLists.txt
-        ├── include/vitabru/armv7/
-        │   ├── cpu.hpp
-        │   ├── elf_loader.hpp
-        │   ├── module_linker.hpp
-        │   ├── import_patcher.hpp
-        │   ├── hle_registry.hpp
-        │   └── kernel_runtime.hpp
-        │   ├── memory.hpp
-        │   ├── types.hpp
-        │   └── virtual_memory.hpp
-        ├── src/armv7/
-        │   ├── arm.cpp
-        │   ├── cpu.cpp
-        │   ├── elf_loader.cpp
-        │   ├── module_linker.cpp
-        │   ├── import_patcher.cpp
-        │   ├── hle_registry.cpp
-        │   └── kernel_runtime.cpp
-        │   ├── memory.cpp
-        │   ├── thumb.cpp
-        │   └── virtual_memory.cpp
+        ├── include/vitabru/
+        │   ├── armv7/
+        │   └── gxm/
+        │       ├── abi.hpp
+        │       ├── runtime.hpp
+        │       └── gles3_backend.hpp
+        ├── src/
+        │   ├── armv7/
+        │   └── gxm/
+        │       ├── runtime.cpp
+        │       ├── gles3_backend.cpp
+        │       └── gles3_backend_android.cpp (Android only)
         └── tests/
-            ├── armv7_cpu_tests.cpp
-            ├── elf_loader_tests.cpp
-            ├── module_linker_tests.cpp
-            ├── import_patcher_tests.cpp
-            └── kernel_runtime_tests.cpp
-            ├── memory_cpu_integration_tests.cpp
-            └── virtual_memory_tests.cpp
+            ├── armv7 and kernel subsystem tests
+            ├── gxm_runtime_tests.cpp
+            └── gles3_backend_tests.cpp
 
 Extend this project in small testable increments. Do not claim console/game compatibility from subsystem smoke tests alone.
 
@@ -189,3 +177,16 @@ The Stage 8B pipeline currently targets a finite homebrew smoke test rather than
 - Adds GameBootPipeline::boot_archive, which imports the archive and passes the installed application directory into the existing boot pipeline.
 
 This is an archive intake/install step, not a commercial-game compatibility milestone. It supports only classic ZIP (not ZIP64), stored and DEFLATE entries, and already-readable extracted application content. It does not install retail PKG packages, verify package signatures, decrypt retail SELF content, bootstrap firmware, implement missing NIDs/HLE, provide a full Vita filesystem, render GXM, or run an indefinite interactive game loop. The current boot runner remains a bounded homebrew test path; successful archive import must not be interpreted as a commercial title being playable. See docs/VITA_ARCHIVE_IMPORT_STAGE13.md.
+
+
+## Stage 14 — GLES 3 scaled GXM renderer foundation
+
+- Adds an Android GLES 3 dispatch adapter and a platform-neutral native backend, cross-compiled in CI for Android arm64-v8a. The EGL owner must create and make the GLES context current before backend initialization; the backend enforces single-thread GL ownership.
+- Allocates per-GXM-render-target RGBA8 color textures, DEPTH24_STENCIL8 renderbuffers and framebuffer objects at the configured internal scale.
+- Defaults to 0.75x width and 0.75x height. For a 960x544 guest target this is 720x408 (56.25% of full-resolution pixel count) before linear upscale.
+- Enforces GLES maximum texture size and a default aggregate budget of 1,048,576 internal pixels across all active targets (about 8 MiB for RGBA8 + DEPTH24_STENCIL8 attachments); vertex uploads are capped at 8 MiB per draw by default.
+- Registers explicitly translated GLES shader pairs and bounded vertex-attribute layouts, snapshots required guest vertex data with User memory checks, uploads U32 indices and draws a supported primitive subset.
+- Presents the internal color texture to a caller-selected framebuffer using linear filtering and aspect-ratio-preserving viewport fit.
+- Rejects missing translated shader pairs, unsupported guest surface/depth/sync records, unsupported multisample modes and unimplemented flags instead of reporting a false successful draw.
+
+See docs/GXM_GLES3_RENDERER_STAGE14.md. This is a renderer backend foundation, not an end-to-end Vita GPU implementation. GXP/USSE parsing and translation, PBE/ZLS surface interpretation, texture decoding, guest uniforms/samplers, full GXM state, synchronization/display queue, EGL/JNI activity integration and actual Android hardware testing remain necessary. A passing mock-dispatch test does not demonstrate that a commercial title renders.
