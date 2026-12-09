@@ -15,6 +15,10 @@ struct TestFailure : std::runtime_error { using std::runtime_error::runtime_erro
 void map_ram(AddressSpace& memory, std::size_t size = 0x4000U) { memory.map(0U, size, AddressSpace::ReadWriteExecute); }
 void put_arm(AddressSpace& memory, std::uint32_t address, std::uint32_t instruction) { memory.write32(address, instruction); }
 void put_thumb(AddressSpace& memory, std::uint32_t address, std::uint16_t instruction) { memory.write16(address, instruction); }
+void put_thumb32(AddressSpace& memory, std::uint32_t address, std::uint16_t first, std::uint16_t second) {
+    put_thumb(memory, address, first);
+    put_thumb(memory, address + 2U, second);
+}
 
 void test_reset_and_register_banks() {
     AddressSpace memory; map_ram(memory); Armv7Cpu cpu(memory);
@@ -253,6 +257,162 @@ void test_arm_and_thumb_pc_pipeline_values() {
         REQUIRE(cpu.register_value(0U) == 0x104U);
     }
 }
+void test_armv7_long_multiply_family() {
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE0810392U); // UMULL r0,r1,r2,r3
+        Armv7Cpu cpu(memory); cpu.set_register(2U, 0xFFFFFFFFU); cpu.set_register(3U, 2U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xFFFFFFFEU);
+        REQUIRE(cpu.register_value(1U) == 1U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE0A10392U); // UMLAL r0,r1,r2,r3
+        Armv7Cpu cpu(memory); cpu.set_register(0U, 1U); cpu.set_register(1U, 2U);
+        cpu.set_register(2U, 2U); cpu.set_register(3U, 3U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 7U);
+        REQUIRE(cpu.register_value(1U) == 2U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE0C10392U); // SMULL r0,r1,r2,r3
+        Armv7Cpu cpu(memory); cpu.set_register(2U, 0xFFFFFFFEU); cpu.set_register(3U, 3U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xFFFFFFFAU);
+        REQUIRE(cpu.register_value(1U) == 0xFFFFFFFFU);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE0F10392U); // SMLALS r0,r1,r2,r3
+        Armv7Cpu cpu(memory); cpu.set_register(0U, 10U); cpu.set_register(1U, 0U);
+        cpu.set_register(2U, 0xFFFFFFFEU); cpu.set_register(3U, 3U);
+        cpu.set_cpsr_value(cpu.cpsr_value() | cpsr::C | cpsr::V);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 4U);
+        REQUIRE(cpu.register_value(1U) == 0U);
+        REQUIRE((cpu.cpsr_value() & (cpsr::N | cpsr::Z | cpsr::C | cpsr::V)) == (cpsr::C | cpsr::V));
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE0800392U); // invalid RdHi==RdLo
+        Armv7Cpu cpu(memory); cpu.set_register(2U, 1U); cpu.set_register(3U, 1U);
+        cpu.set_register(0U, 0xAAAAAAAAU);
+        REQUIRE(cpu.step().status == StepStatus::ExceptionTaken);
+        REQUIRE(cpu.register_value(0U) == 0xAAAAAAAAU);
+    }
+}
+void test_armv7_clz_reverse_and_extend() {
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE16F0F11U); // CLZ r0,r1
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0x0000FFFFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 16U);
+    }
+    const std::pair<std::uint32_t, std::uint32_t> reverse_cases[]{
+        {0xE6BF0F31U, 0x44332211U}, // REV
+        {0xE6BF0FB1U, 0x22114433U}, // REV16
+        {0xE6FF0F31U, 0x8844CC22U}, // RBIT
+        {0xE6FF0FB1U, 0x000080FFU}  // REVSH
+    };
+    const std::uint32_t reverse_expected[]{0x11223344U, 0x33441122U, 0x44332211U, 0xFFFFFF80U};
+    for (unsigned i = 0U; i < 4U; ++i) {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, reverse_cases[i].first);
+        Armv7Cpu cpu(memory); cpu.set_register(1U, reverse_cases[i].second);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == reverse_expected[i]);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE6AF0471U); // SXTB r0,r1,ROR #8
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0x01807F00U);
+        const std::uint32_t flags = cpu.cpsr_value() & cpsr::NZCV;
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x7FU);
+        REQUIRE((cpu.cpsr_value() & cpsr::NZCV) == flags);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE6A20071U); // SXTAB r0,r2,r1
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0x80U); cpu.set_register(2U, 5U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xFFFFFF85U);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xE6FF0071U); // UXTH r0,r1
+        Armv7Cpu cpu(memory); cpu.set_register(1U, 0xFFFF8001U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x8001U);
+    }
+}
+void test_thumb_extend_and_reverse_16bit() {
+    const std::pair<std::uint16_t, std::uint32_t> cases[]{
+        {0xB248U, 0xFFFFFF80U}, // SXTB r0,r1
+        {0xB208U, 0xFFFF8001U}, // SXTH r0,r1
+        {0xB2C8U, 0x00000080U}, // UXTB r0,r1
+        {0xB288U, 0x00008001U}  // UXTH r0,r1
+    };
+    const std::uint32_t values[]{0x80U, 0x8001U, 0x80U, 0x8001U};
+    for (unsigned i = 0U; i < 4U; ++i) {
+        AddressSpace memory; map_ram(memory); put_thumb(memory, 0x100U, cases[i].first);
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(1U, values[i]);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == cases[i].second);
+    }
+    const std::pair<std::uint16_t, std::uint32_t> reverse_cases[]{
+        {0xBA08U, 0x44332211U}, // REV r0,r1
+        {0xBA48U, 0x22114433U}, // REV16 r0,r1
+        {0xBAC8U, 0x000080FFU}  // REVSH r0,r1
+    };
+    const std::uint32_t expected[]{0x11223344U, 0x33441122U, 0xFFFFFF80U};
+    for (unsigned i = 0U; i < 3U; ++i) {
+        AddressSpace memory; map_ram(memory); put_thumb(memory, 0x100U, reverse_cases[i].first);
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(1U, reverse_cases[i].second);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == expected[i]);
+    }
+}
+void test_thumb2_immediate_and_clz_instructions() {
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF64AU, 0x30CDU); // MOVW r0,#0xABCD
+        put_thumb32(memory, 0x104U, 0xF2C1U, 0x2034U); // MOVT r0,#0x1234
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0xABCDU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 0x1234ABCDU);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xF601U, 0x22BCU); // ADDW r2,r1,#0xABC
+        put_thumb32(memory, 0x104U, 0xF2A1U, 0x1223U); // SUBW r2,r1,#0x123
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(1U, 0x1000U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(2U) == 0x1ABCU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(2U) == 0xEDDU);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x106U, 0xF20FU, 0x0420U); // ADR.W r4,PC,#0x20
+        Armv7Cpu cpu(memory); cpu.reset(0x106U, true);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(4U) == 0x128U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xFAB1U, 0xF081U); // CLZ r0,r1
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_register(1U, 0x0000FFFFU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(0U) == 16U);
+    }
+}
+void test_thumb2_blx_aligns_pc_relative_base() {
+    AddressSpace memory; map_ram(memory);
+    put_thumb32(memory, 0x102U, 0xF000U, 0xE800U); // BLX immediate, zero displacement
+    Armv7Cpu cpu(memory); cpu.reset(0x102U, true);
+    const StepResult result = cpu.step();
+    REQUIRE(result.status == StepStatus::Executed);
+    REQUIRE(result.instruction_size == 4U);
+    REQUIRE(cpu.pc() == 0x104U);
+    REQUIRE(!cpu.thumb_state());
+    REQUIRE(cpu.register_value(14U) == 0x107U);
+}
 void test_memory_permissions_and_overlap() {
     AddressSpace memory; memory.map(0x1000U,0x100U,AddressSpace::ReadExecute);
     REQUIRE(memory.is_mapped(0x1000U,MemoryAccess::Read)); REQUIRE(memory.is_mapped(0x1000U,MemoryAccess::Execute));
@@ -278,6 +438,11 @@ int main() {
         {"SVC and exception return",test_svc_and_exception_return},
         {"Thumb IT block",test_thumb_it_block_conditions_and_flags},
         {"strict alignment and address wrap",test_strict_alignment_and_address_wrap},
+        {"ARMv7 long multiply family",test_armv7_long_multiply_family},
+        {"ARMv7 CLZ, reverse and extend",test_armv7_clz_reverse_and_extend},
+        {"Thumb extend and reverse 16-bit",test_thumb_extend_and_reverse_16bit},
+        {"Thumb-2 immediate and CLZ instructions",test_thumb2_immediate_and_clz_instructions},
+        {"Thumb-2 BLX aligned PC base",test_thumb2_blx_aligns_pc_relative_base},
         {"condition-code truth table",test_condition_code_truth_table},
         {"arithmetic flag edges",test_arithmetic_flag_edges},
         {"Thumb high-register destination decode",test_thumb_high_register_destination_decode},

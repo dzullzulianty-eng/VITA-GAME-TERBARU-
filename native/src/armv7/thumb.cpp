@@ -18,29 +18,88 @@ namespace {
     return static_cast<std::int32_t>((value ^ 0x80U) - 0x80U);
 }
 }
-StepStatus Armv7Cpu::execute_thumb_bl_suffix(std::uint16_t first_half, std::uint16_t second_half,
-                                              std::uint32_t current_address, StepResult& result) {
-    const std::uint16_t suffix = second_half & 0xF800U;
-    const bool bl = suffix == 0xF800U, blx = suffix == 0xE800U;
-    if (!bl && !blx) {
-        raise_undefined(current_address); result.exception = CpuException::UndefinedInstruction;
-        result.detail = "Unsupported Thumb-2 32-bit instruction (only BL/BLX pair is implemented)";
+StepStatus Armv7Cpu::execute_thumb32(std::uint16_t first_half, std::uint16_t second_half,
+                                       std::uint32_t current_address, StepResult& result) {
+    auto undefined = [this, current_address, &result]() {
+        raise_undefined(current_address);
+        result.exception = CpuException::UndefinedInstruction;
+        result.detail = "Unsupported or architecturally invalid Thumb-2 instruction";
         return StepStatus::ExceptionTaken;
+    };
+
+    // Thumb-2 BL and BLX (immediate).
+    if ((first_half & 0xF800U) == 0xF000U) {
+        const std::uint16_t suffix = second_half & 0xF800U;
+        const bool bl = suffix == 0xF800U;
+        const bool blx = suffix == 0xE800U;
+        if (bl || blx) {
+            if (blx && (second_half & 1U) != 0U) return undefined();
+            const std::uint32_t sign = (first_half >> 10U) & 1U;
+            const std::uint32_t imm10 = first_half & 0x03FFU;
+            const std::uint32_t j1 = (second_half >> 13U) & 1U;
+            const std::uint32_t j2 = (second_half >> 11U) & 1U;
+            const std::uint32_t i1 = (~(j1 ^ sign)) & 1U;
+            const std::uint32_t i2 = (~(j2 ^ sign)) & 1U;
+            const std::uint32_t low = bl ? ((second_half & 0x07FFU) << 1U)
+                                         : (((second_half >> 1U) & 0x03FFU) << 2U);
+            const std::uint32_t encoded = (sign << 24U) | (i1 << 23U) | (i2 << 22U) |
+                                          (imm10 << 12U) | low;
+            const std::int32_t displacement = sign_extend_25(encoded);
+            const std::uint32_t branch_base = bl ? current_address + 4U
+                                                  : ((current_address + 4U) & ~3U);
+            const std::uint32_t target = static_cast<std::uint32_t>(
+                static_cast<std::int64_t>(branch_base) + displacement);
+            registers_[14] = (current_address + 4U) | 1U;
+            if (blx) {
+                cpsr_ &= ~(cpsr::T | cpsr::ITMask);
+                pc_ = target & ~3U;
+            } else {
+                cpsr_ |= cpsr::T;
+                pc_ = target & ~1U;
+            }
+            return StepStatus::Executed;
+        }
     }
-    const std::uint32_t sign = (first_half >> 10U) & 1U;
-    const std::uint32_t imm10 = first_half & 0x03FFU;
-    const std::uint32_t j1 = (second_half >> 13U) & 1U, j2 = (second_half >> 11U) & 1U;
-    const std::uint32_t i1 = (~(j1 ^ sign)) & 1U, i2 = (~(j2 ^ sign)) & 1U;
-    const std::uint32_t low = bl ? ((second_half & 0x07FFU) << 1U)
-                                 : (((second_half >> 1U) & 0x03FFU) << 2U);
-    const std::uint32_t encoded = (sign << 24U) | (i1 << 23U) | (i2 << 22U) | (imm10 << 12U) | low;
-    const std::int32_t displacement = sign_extend_25(encoded);
-    const std::uint32_t target = static_cast<std::uint32_t>(
-        static_cast<std::int64_t>(current_address) + 4LL + displacement);
-    registers_[14] = (current_address + 4U) | 1U;
-    if (blx) { cpsr_ &= ~(cpsr::T | cpsr::ITMask); pc_ = target & ~3U; }
-    else { cpsr_ |= cpsr::T; pc_ = target & ~1U; }
-    return StepStatus::Executed;
+
+    // Thumb-2 MOVW/MOVT, ADDW and SUBW.
+    const std::uint16_t immediate_class = first_half & 0xFBF0U;
+    if (immediate_class == 0xF240U || immediate_class == 0xF2C0U ||
+        immediate_class == 0xF200U || immediate_class == 0xF2A0U) {
+        const unsigned rd = (second_half >> 8U) & 0xFU;
+        if ((second_half & 0x8000U) != 0U || rd == 15U) return undefined();
+        const std::uint32_t immediate =
+            ((static_cast<std::uint32_t>(first_half & 0x000FU)) << 12U) |
+            (((static_cast<std::uint32_t>(first_half) >> 10U) & 1U) << 11U) |
+            (((static_cast<std::uint32_t>(second_half) >> 12U) & 0x7U) << 8U) |
+            (second_half & 0x00FFU);
+
+        if (immediate_class == 0xF240U) {
+            registers_[rd] = immediate;
+        } else if (immediate_class == 0xF2C0U) {
+            registers_[rd] = (registers_[rd] & 0x0000FFFFU) | (immediate << 16U);
+        } else {
+            const unsigned rn = first_half & 0xFU;
+            const std::uint32_t base = rn == 15U
+                ? ((current_address + 4U) & ~3U)
+                : registers_[rn];
+            registers_[rd] = immediate_class == 0xF200U ? base + immediate : base - immediate;
+        }
+        return StepStatus::Executed;
+    }
+
+    // Thumb-2 CLZ T1. The source register is repeated in both halfwords.
+    if ((first_half & 0xFFF0U) == 0xFAB0U &&
+        (second_half & 0xF0F0U) == 0xF080U) {
+        const unsigned source_first = first_half & 0xFU;
+        const unsigned rd = (second_half >> 8U) & 0xFU;
+        const unsigned source_second = second_half & 0xFU;
+        if (source_first != source_second || rd >= 13U || source_second >= 13U)
+            return undefined();
+        registers_[rd] = static_cast<std::uint32_t>(std::countl_zero(registers_[source_second]));
+        return StepStatus::Executed;
+    }
+
+    return undefined();
 }
 StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_address, StepResult& result) {
     auto undefined = [this, current_address, &result]() {
@@ -50,6 +109,46 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
     };
     const bool carry_in = (cpsr_ & cpsr::C) != 0U;
     const bool set_flags = it_state() == 0U;
+
+    // Thumb-1 sign/zero extension and byte-reversal instructions.
+    if ((opcode & 0xFF00U) == 0xB200U) {
+        const bool unsigned_extend = (opcode & (1U << 7U)) != 0U;
+        const bool byte_extend = (opcode & (1U << 6U)) != 0U;
+        const unsigned rm = (opcode >> 3U) & 0x7U;
+        const unsigned rd = opcode & 0x7U;
+        const std::uint32_t value = registers_[rm];
+        if (byte_extend) {
+            const std::uint32_t byte = value & 0xFFU;
+            registers_[rd] = !unsigned_extend && (byte & 0x80U) != 0U
+                ? (byte | 0xFFFFFF00U) : byte;
+        } else {
+            const std::uint32_t half = value & 0xFFFFU;
+            registers_[rd] = !unsigned_extend && (half & 0x8000U) != 0U
+                ? (half | 0xFFFF0000U) : half;
+        }
+        return StepStatus::Executed;
+    }
+    if ((opcode & 0xFF00U) == 0xBA00U) {
+        const unsigned operation = (opcode >> 6U) & 0x3U;
+        const unsigned rm = (opcode >> 3U) & 0x7U;
+        const unsigned rd = opcode & 0x7U;
+        const std::uint32_t value = registers_[rm];
+        if (operation == 0U) {
+            registers_[rd] = ((value & 0x000000FFU) << 24U) |
+                             ((value & 0x0000FF00U) << 8U) |
+                             ((value & 0x00FF0000U) >> 8U) |
+                             ((value & 0xFF000000U) >> 24U);
+        } else if (operation == 1U) {
+            registers_[rd] = ((value & 0x00FF00FFU) << 8U) |
+                             ((value & 0xFF00FF00U) >> 8U);
+        } else if (operation == 3U) {
+            const std::uint32_t half = ((value & 0xFFU) << 8U) | ((value >> 8U) & 0xFFU);
+            registers_[rd] = (half & 0x8000U) != 0U ? (half | 0xFFFF0000U) : half;
+        } else {
+            return undefined();
+        }
+        return StepStatus::Executed;
+    }
 
     // IT and architectural hints (NOP/YIELD/WFE/WFI/SEV).
     if ((opcode & 0xFF00U) == 0xBF00U) {

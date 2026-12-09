@@ -337,14 +337,7 @@ StepResult Armv7Cpu::step() {
                 result.opcode = (static_cast<std::uint32_t>(first) << 16U) | second;
                 result.instruction_size = 4U;
                 if (execute_current) {
-                    if (thumb_prefix == 0xF000U) {
-                        status = execute_thumb_bl_suffix(first, second, current_address, result);
-                    } else {
-                        raise_undefined(current_address);
-                        result.exception = CpuException::UndefinedInstruction;
-                        result.detail = "Unsupported Thumb-2 32-bit instruction encoding";
-                        status = StepStatus::ExceptionTaken;
-                    }
+                    status = execute_thumb32(first, second, current_address, result);
                 }
             } else if (execute_current) {
                 status = execute_thumb(first, current_address, result);
