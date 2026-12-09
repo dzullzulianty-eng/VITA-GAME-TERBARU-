@@ -78,6 +78,17 @@ See docs/KERNEL_RUNTIME_STAGE6C.md.
 
 See docs/GXM_STAGE7A.md for the implemented API subset, safety rules, tests, and remaining work.
 
+
+## Stage 18 — PUP firmware recognition and safe package import
+
+- Inspects the PUP `SCEUF` header and bounds-checks its 0x20-byte entry table before reading any entry.
+- Identifies Vita SPKG partition type IDs from SCE metadata instead of relying on the download filename: `os0`, `boot`, `vs0` and `vs0_tar_patch` identify the main firmware family; `pd0` identifies the pre-installed package; and `sa0` identifies the font package.
+- Correctly recognizes three separately downloaded files even when all are named `PSP2UPDAT.PUP`. A PUP containing more than one of these categories is labelled combined rather than silently assigned to one slot.
+- Stages the original PUP into distinct canonical slots (`firmware_main.pup`, `firmware_preinst.pup`, `firmware_font.pup`) using a temporary copy, content reinspection and backup/rollback when replacing an existing slot.
+- Includes synthetic tests for all three package kinds, same-name downloads, combined packages, invalid offsets, malformed metadata and safe replacement.
+
+**Important:** Stage 18 is an importer/recognizer, not a firmware installer. It does not decrypt retail PUP/SPKG segments, verify Sony signatures, unpack FAT/exFAT partitions, or initialize the Vita firmware filesystem. Those services must be implemented and validated before the imported packages can provide runtime firmware/HLE modules.
+
 ## Current limitations
 
 This is still not a complete PS Vita emulator and cannot yet promise commercial game compatibility or prevent all blank screens/crashes.

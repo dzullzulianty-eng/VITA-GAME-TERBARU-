@@ -229,6 +229,18 @@ StepStatus Armv7Cpu::execute_thumb32(std::uint16_t first, std::uint16_t second,
         }
         return StepStatus::Executed;
     }
+
+    // CLZ (Thumb-2 CLZ T1), retained from the Stage 12 decoder.
+    if ((first & 0xFFF0U) == 0xFAB0U && (second & 0xF0F0U) == 0xF080U) {
+        const unsigned source_first = first & 0xFU;
+        const unsigned rd = (second >> 8U) & 0xFU;
+        const unsigned source_second = second & 0xFU;
+        if (source_first != source_second || rd >= 13U || source_second >= 13U)
+            return undefined();
+        registers_[rd] = static_cast<std::uint32_t>(std::countl_zero(registers_[source_second]));
+        return StepStatus::Executed;
+    }
+
     return undefined();
 }
 
