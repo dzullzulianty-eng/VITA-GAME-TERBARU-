@@ -95,7 +95,7 @@ This is still not a complete PS Vita emulator and cannot yet promise commercial 
 
 - CPU: ARMv7/Thumb remains a subset; VFP/NEON, CP15, real MMU/TLB behavior, cycle accuracy and many exception semantics are missing.
 - Kernel/runtime: process records share one VirtualMemory; process address-space isolation, preemption, blocking wait queues, timeouts, priority inheritance, TLS, full syscall/HLE coverage and verified firmware NID databases remain missing.
-- Modules/filesystem: module entry execution is delegated to a callback; firmware discovery, application boot context, file-system services, VPK/PKG installation and package metadata are incomplete.
+- Firmware/filesystem: PUP SCEUF/SPKG identification, safe three-slot PUP storage and a transactional FAT/exFAT image assembly pipeline are present. Real retail SPKG decryption still requires a platform crypto/key provider; filesystem unpacking into Vita directories, patch application, verified firmware module discovery and firmware-backed NID/HLE providers remain incomplete. VPK/PKG game installation is also incomplete.
 - Graphics: Stage 7A now has a validated GXM guest front end and backend contract, but still has no OpenGL ES/Vulkan renderer, GXP/USSE shader translation, vertex attribute fetch validation, texture/surface decoding, synchronization/display queue or framebuffer presentation. Stage 7A does not yet fix GPU black screens.
 - Platform: no Android UI/JNI integration, audio/input backend or APK packaging is present.
 - Loader: only documented ELF/SELF profiles and selected relocation codes are supported; encrypted retail SELF, unsupported relocation variants, branch veneers/interworking and TLS remain unsupported.
@@ -188,3 +188,17 @@ See docs/APPLICATION_DISCOVERY_STAGE8A.md.
 See docs/GAME_BOOT_PIPELINE_STAGE8B.md.
 
 The Stage 8B pipeline currently targets a finite homebrew smoke test rather than an indefinite interactive game loop. It supports one active process at a time because all processes still share the existing VirtualMemory; address_space_isolated remains false. System-module bootstrap is not automatic: providers must already be loaded/mapped and supplied by the caller. Module startup arguments/environment, Thumb SVC-to-HLE dispatch, and encrypted retail SELF decryption are not implemented.
+
+
+
+## Stage 19 — SCE/SPKG validation and firmware image installer
+
+- Re-audits PUP records and parses the Vita SCE header fields separately: platform, SCE type, key revision, metadata offset, header length and data length.
+- Validates the full 0x80-byte SPKG header, including partition type, flags, update version, final/decrypted sizes and multipart fields.
+- Adds an injected ISceSpkgDecoder interface. A platform decoder must authenticate/decrypt the SCE metadata and segments, decompress them and return each plaintext partition fragment. No proprietary firmware keys are embedded in the native core.
+- Adds a bounded, transactional image assembler for os0, vs0, sa0 and pd0. Fragments are joined in PUP table order, FAT/exFAT boot-sector structures are validated, and the image directory is atomically swapped with rollback.
+- Keeps boot and vs0 patch components visible as skipped auxiliary components rather than appending them to a filesystem image.
+- Strengthens package replacement by comparing complete source/staged/final inspection summaries and preserving the old copy until final verification passes.
+- Adds tests for SCE/SPKG structure, three firmware categories, image assembly, malformed metadata, output size limits and failure preservation.
+
+**Important:** Installer orchestration and FAT/exFAT image validation are tested with a synthetic decoder. A production ISceSpkgDecoder remains necessary for retail firmware: it must implement supported SCE metadata/key-table parsing, AES-CBC/AES-CTR, integrity validation and DEFLATE handling using an authorized key provider. This stage does not claim encrypted retail PUPs are decrypted or usable as live firmware.
