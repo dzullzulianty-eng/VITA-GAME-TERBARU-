@@ -12,6 +12,7 @@ namespace vitabru::armv7 {
 
 class Armv7Cpu final {
 public:
+    using NeonQuadRegister = std::array<std::uint32_t, 4U>;
     explicit Armv7Cpu(GuestMemory& memory, CpuConfig config = {});
     void reset(std::uint32_t entry_point = 0U, bool thumb = false) noexcept;
     [[nodiscard]] StepResult step();
@@ -37,6 +38,11 @@ public:
     [[nodiscard]] std::uint64_t vfp_double_register(unsigned index) const;
     void set_vfp_single_register(unsigned index, std::uint32_t value);
     void set_vfp_double_register(unsigned index, std::uint64_t value);
+    // Advanced SIMD register view: D0-D31 and Q0-Q15.
+    [[nodiscard]] std::uint64_t neon_double_register(unsigned index) const;
+    [[nodiscard]] NeonQuadRegister neon_quad_register(unsigned index) const;
+    void set_neon_double_register(unsigned index, std::uint64_t value);
+    void set_neon_quad_register(unsigned index, const NeonQuadRegister& value);
     [[nodiscard]] std::uint32_t fpscr_value() const noexcept { return fpscr_; }
     [[nodiscard]] std::uint32_t fpexc_value() const noexcept { return fpexc_; }
     // Privileged kernel setup hook, used before a guest thread enters User mode.
@@ -79,6 +85,7 @@ private:
 
     [[nodiscard]] StepStatus execute_arm(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
     [[nodiscard]] StepStatus execute_vfp(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
+    [[nodiscard]] StepStatus execute_neon(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
     [[nodiscard]] StepStatus execute_thumb(std::uint16_t opcode, std::uint32_t current_address, StepResult& result);
     [[nodiscard]] StepStatus execute_thumb32(std::uint16_t first_half, std::uint16_t second_half,
                                                       std::uint32_t current_address, StepResult& result);
@@ -106,7 +113,8 @@ private:
     std::array<std::uint32_t, 5> spsr_{};
 
     // The extension state belongs to this CPU object, hence to one guest thread.
-    std::array<std::uint32_t, 32> vfp_s_registers_{};
+    // 64 words provide D0-D31; S0-S31 alias the low 32 words.
+    std::array<std::uint32_t, 64> vector_register_words_{};
     std::uint32_t fpscr_{0U};
     std::uint32_t fpexc_{0U};
 

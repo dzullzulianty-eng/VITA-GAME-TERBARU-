@@ -33,6 +33,8 @@ struct CpuConfig {
     bool enable_thumb{true};
     // Feature availability only; CPACR access control remains unimplemented until CP15.
     bool enable_vfp{true};
+    // Advanced SIMD availability; NEON shares VFP extension enable state.
+    bool enable_neon{true};
 };
 
 namespace cpsr {

@@ -39,8 +39,14 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
         pc_ = static_cast<std::uint32_t>(static_cast<std::int64_t>(pc_) + 4LL + displacement) & ~1U;
         return StepStatus::Executed;
     }
-    if (unconditional_space || !condition_passed(condition, cpsr_))
-        return unconditional_space ? undefined() : StepStatus::ConditionFailed;
+    if (unconditional_space) {
+        const std::uint32_t unconditional_class = opcode & 0x0E000000U;
+        if (unconditional_class == 0x02000000U || unconditional_class == 0x04000000U)
+            return execute_neon(opcode, current_address, result);
+        return undefined();
+    }
+    if (!condition_passed(condition, cpsr_))
+        return StepStatus::ConditionFailed;
 
     const std::uint32_t coprocessor_class = opcode & 0x0F000E00U;
     if (coprocessor_class == 0x0E000A00U || coprocessor_class == 0x0D000A00U)
