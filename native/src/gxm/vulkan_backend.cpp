@@ -227,17 +227,24 @@ VulkanScaledResolution calculate_vulkan_scaled_resolution(
     });
     if (!std::isfinite(effective) || effective <= 0.0) return output;
 
-    const auto scaled_width = static_cast<std::uint32_t>(
-        std::max(1.0, std::floor(static_cast<double>(width) * effective + 0.5)));
-    const auto scaled_height = static_cast<std::uint32_t>(
-        std::max(1.0, std::floor(static_cast<double>(height) * effective + 0.5)));
-    if (scaled_width > maximum_dimension || scaled_height > maximum_dimension ||
-        static_cast<std::uint64_t>(scaled_width) * scaled_height > maximum_pixels) {
+    // Floor each axis so rounding can never push an otherwise valid target over the pixel budget.
+    std::uint32_t scaled_width = static_cast<std::uint32_t>(
+        std::max(1.0, std::floor(static_cast<double>(width) * effective)));
+    std::uint32_t scaled_height = static_cast<std::uint32_t>(
+        std::max(1.0, std::floor(static_cast<double>(height) * effective)));
+    if (scaled_width > maximum_dimension || scaled_height > maximum_dimension)
         return output;
+    while (static_cast<std::uint64_t>(scaled_width) * scaled_height > maximum_pixels) {
+        if (scaled_width >= scaled_height && scaled_width > 1U) --scaled_width;
+        else if (scaled_height > 1U) --scaled_height;
+        else return output;
     }
     output.width = scaled_width;
     output.height = scaled_height;
-    output.effective_scale = effective;
+    output.effective_scale = std::min(
+        static_cast<float>(effective),
+        std::min(static_cast<float>(scaled_width) / static_cast<float>(width),
+                 static_cast<float>(scaled_height) / static_cast<float>(height)));
     return output;
 }
 
