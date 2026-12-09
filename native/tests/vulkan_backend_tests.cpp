@@ -134,6 +134,8 @@ void vulkan_driver_executes_offscreen_clear_scene_when_available() {
     context.command_pool = pool;
 
     {
+        armv7::PhysicalMemory guest_physical;
+        armv7::VirtualMemory guest_memory(guest_physical);
         VulkanBackend backend(context);
         CHECK(backend.initialize({}) == Error::None);
         CHECK(backend.create_context(1U, {}) == Error::None);
@@ -148,7 +150,7 @@ void vulkan_driver_executes_offscreen_clear_scene_when_available() {
         ScenePacket scene{};
         scene.context_handle = 1U;
         scene.render_target_handle = 1U;
-        CHECK(backend.submit_scene(scene, *static_cast<armv7::VirtualMemory*>(nullptr)) == Error::None);
+        CHECK(backend.submit_scene(scene, guest_memory) == Error::None);
         CHECK(backend.stats().submitted_scenes == 1U);
         CHECK(backend.destroy_render_target(1U) == Error::None);
         CHECK(backend.destroy_context(1U) == Error::None);
