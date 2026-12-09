@@ -381,6 +381,7 @@ const char* sce_metadata_error_name(SceMetadataError error) noexcept {
     case SceMetadataError::InvalidSectionRange: return "invalid-section-range";
     case SceMetadataError::InvalidSegmentIndex: return "invalid-segment-index";
     case SceMetadataError::UnsupportedHashType: return "unsupported-hash-type";
+    case SceMetadataError::UnsupportedSignatureType: return "unsupported-signature-type";
     case SceMetadataError::UnsupportedEncryptionType: return "unsupported-encryption-type";
     case SceMetadataError::UnsupportedCompressionType: return "unsupported-compression-type";
     case SceMetadataError::InvalidHashKeyIndex: return "invalid-hash-key-index";
@@ -404,7 +405,16 @@ SceMetadataParseResult SceMetadataParser::parse(
 
     const std::uint8_t* header = decrypted_metadata.data() + kHeaderOffset;
     result.metadata.signature_input_length = read_u64_le(header);
-    result.metadata.signature_type = read_u32_le(header + 8U);
+    const std::uint32_t signature_type = read_u32_le(header + 8U);
+    if (signature_type == static_cast<std::uint32_t>(SceSignatureType::Ecdsa160)) {
+        result.metadata.signature_type = SceSignatureType::Ecdsa160;
+    } else if (signature_type == static_cast<std::uint32_t>(SceSignatureType::Rsa2048)) {
+        result.metadata.signature_type = SceSignatureType::Rsa2048;
+    } else {
+        result.error = SceMetadataError::UnsupportedSignatureType;
+        result.message = "Metadata declares an unsupported SCE signature algorithm";
+        return result;
+    }
     const std::uint32_t section_count = read_u32_le(header + 12U);
     const std::uint32_t key_count = read_u32_le(header + 16U);
     const std::uint32_t optional_header_size = read_u32_le(header + 20U);

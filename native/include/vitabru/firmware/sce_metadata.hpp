@@ -12,6 +12,11 @@
 
 namespace vitabru::firmware {
 
+enum class SceSignatureType : std::uint32_t {
+    Ecdsa160 = 1,
+    Rsa2048 = 5
+};
+
 enum class SceHashType : std::uint32_t {
     None = 1,
     HmacSha1 = 2,
@@ -42,6 +47,7 @@ enum class SceMetadataError : std::uint8_t {
     InvalidSectionRange,
     InvalidSegmentIndex,
     UnsupportedHashType,
+    UnsupportedSignatureType,
     UnsupportedEncryptionType,
     UnsupportedCompressionType,
     InvalidHashKeyIndex,
@@ -64,7 +70,7 @@ struct SceMetadataSection {
 
 struct SceMetadata {
     std::uint64_t signature_input_length{};
-    std::uint32_t signature_type{};
+    SceSignatureType signature_type{SceSignatureType::Ecdsa160};
     std::uint32_t optional_header_size{};
     std::vector<SceMetadataSection> sections;
     std::vector<std::array<std::uint8_t, 16U>> key_vault;

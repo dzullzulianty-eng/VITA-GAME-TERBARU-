@@ -5,6 +5,7 @@
 #include <chrono>
 #include <exception>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <ostream>
@@ -12,6 +13,8 @@
 #include <sstream>
 #include <system_error>
 #include <utility>
+
+#include <zlib.h>
 
 namespace vitabru::firmware {
 namespace {
@@ -120,6 +123,11 @@ constexpr std::uint64_t kBootSectorSize = 512U;
     case PupError::RollbackFailure: return "Installation failed and the previous destination could not be restored";
     case PupError::SpkgPartSequenceInvalid: return "SPKG multipart sequence is incomplete, duplicated or inconsistent";
     case PupError::SpkgFinalSizeMismatch: return "Assembled decompressed SPKG image size does not match final_size";
+    case PupError::OverlappingEntryRanges: return "PUP entry data ranges overlap";
+    case PupError::EntryExtractionTooLarge: return "PUP raw entry export exceeds configured size limits";
+    case PupError::EntryExtractionFailed: return "Could not export one or more raw PUP entries";
+    case PupError::EntryDestinationConflict: return "PUP entry export destination is unsafe or conflicts with the source";
+    case PupError::EntryVerificationFailure: return "Exported PUP entry failed byte-copy verification";
     }
     return "Unknown PUP error";
 }
@@ -129,8 +137,16 @@ constexpr std::uint64_t kBootSectorSize = 512U;
         a.firmware_version != b.firmware_version ||
         a.build_number != b.build_number ||
         a.entry_count != b.entry_count ||
+        a.entries.size() != b.entries.size() ||
         a.partitions.size() != b.partitions.size())
         return false;
+    for (std::size_t i = 0U; i < a.entries.size(); ++i) {
+        const auto& x = a.entries[i];
+        const auto& y = b.entries[i];
+        if (x.table_index != y.table_index || x.entry_id != y.entry_id ||
+            x.offset != y.offset || x.size != y.size)
+            return false;
+    }
     for (std::size_t i = 0U; i < a.partitions.size(); ++i) {
         const auto& x = a.partitions[i];
         const auto& y = b.partitions[i];
@@ -226,6 +242,51 @@ using BootSector = std::array<std::uint8_t, 512U>;
 [[nodiscard]] std::string timestamp_suffix() {
     return std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 }
+
+[[nodiscard]] std::string pup_entry_filename(const PupEntryRecord& entry) {
+    std::ostringstream name;
+    name << "entry_" << std::dec << std::setw(4) << std::setfill('0')
+         << entry.table_index << "_id_" << std::hex << std::setw(16)
+         << std::setfill('0') << entry.entry_id << ".bin";
+    return name.str();
+}
+
+[[nodiscard]] bool compute_crc32_file(const std::filesystem::path& path,
+                                      std::uint64_t expected_size,
+                                      std::uint32_t& checksum) {
+    std::error_code ec;
+    if (std::filesystem::file_size(path, ec) != expected_size || ec)
+        return false;
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return false;
+
+    std::array<std::uint8_t, 64U * 1024U> buffer{};
+    uLong crc = ::crc32(0L, Z_NULL, 0U);
+    std::uint64_t remaining = expected_size;
+    while (remaining > 0U) {
+        const std::size_t count = static_cast<std::size_t>(
+            std::min<std::uint64_t>(remaining, buffer.size()));
+        if (!input.read(reinterpret_cast<char*>(buffer.data()),
+                        static_cast<std::streamsize>(count)))
+            return false;
+        crc = ::crc32(crc, buffer.data(), static_cast<uInt>(count));
+        remaining -= count;
+    }
+    checksum = static_cast<std::uint32_t>(crc);
+    return true;
+}
+
+[[nodiscard]] bool is_path_prefix(const std::filesystem::path& prefix,
+                                  const std::filesystem::path& value) {
+    auto p = prefix.begin();
+    auto v = value.begin();
+    for (; p != prefix.end(); ++p, ++v) {
+        if (v == value.end() || *p != *v)
+            return false;
+    }
+    return true;
+}
+
 class BoundedOutputBuffer final : public std::streambuf {
 public:
     BoundedOutputBuffer(std::streambuf* destination, std::uint64_t limit) noexcept
@@ -320,6 +381,11 @@ const char* pup_error_name(PupError error) noexcept {
     case PupError::RollbackFailure: return "rollback-failure";
     case PupError::SpkgPartSequenceInvalid: return "spkg-part-sequence-invalid";
     case PupError::SpkgFinalSizeMismatch: return "spkg-final-size-mismatch";
+    case PupError::OverlappingEntryRanges: return "overlapping-entry-ranges";
+    case PupError::EntryExtractionTooLarge: return "entry-extraction-too-large";
+    case PupError::EntryExtractionFailed: return "entry-extraction-failed";
+    case PupError::EntryDestinationConflict: return "entry-destination-conflict";
+    case PupError::EntryVerificationFailure: return "entry-verification-failure";
     }
     return "unknown";
 }
@@ -379,6 +445,8 @@ PupInspection PupPackageInspector::inspect(const std::filesystem::path& path) co
 
     std::array<std::uint8_t, 0x20U> record{};
     std::array<std::uint8_t, 0x20U> sce_header{};
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> entry_ranges;
+    entry_ranges.reserve(result.entry_count);
     std::array<std::uint8_t, 0x80U> spkg_header{};
     std::uint32_t main_count = 0U, preinst_count = 0U, font_count = 0U;
 
@@ -399,6 +467,9 @@ PupInspection PupPackageInspector::inspect(const std::filesystem::path& path) co
             result.message = failure_message(result.error);
             return result;
         }
+        result.entries.push_back(PupEntryRecord{index, entry_id, entry_offset, entry_size});
+        entry_ranges.emplace_back(entry_offset, entry_offset + entry_size);
+
         if (is_non_partition_record(entry_id) || entry_size < kSceHeaderMinimum)
             continue;
         if (!read_at(input, entry_offset, sce_header.data(), sce_header.size())) {
@@ -488,6 +559,15 @@ PupInspection PupPackageInspector::inspect(const std::filesystem::path& path) co
         else if (type_id == 0x18U) ++preinst_count;
     }
 
+    std::sort(entry_ranges.begin(), entry_ranges.end());
+    for (std::size_t index = 1U; index < entry_ranges.size(); ++index) {
+        if (entry_ranges[index].first < entry_ranges[index - 1U].second) {
+            result.error = PupError::OverlappingEntryRanges;
+            result.message = failure_message(result.error);
+            return result;
+        }
+    }
+
     const unsigned category_count = (main_count > 0U ? 1U : 0U) +
         (preinst_count > 0U ? 1U : 0U) + (font_count > 0U ? 1U : 0U);
     if (category_count == 0U) {
@@ -503,6 +583,279 @@ PupInspection PupPackageInspector::inspect(const std::filesystem::path& path) co
     result.error = PupError::None;
     result.message = "Detected " + std::string(pup_package_kind_name(result.kind)) +
         " from " + std::to_string(result.partitions.size()) + " validated Vita SPKG partition(s)";
+    return result;
+}
+
+
+PupEntryExtractor::PupEntryExtractor(PupEntryExtractConfig config)
+    : config_(config) {}
+
+PupEntryExtractionResult PupEntryExtractor::extract(
+    const std::filesystem::path& pup_path,
+    const std::filesystem::path& destination_directory) const {
+    PupEntryExtractionResult result{};
+    result.inspection = PupPackageInspector{}.inspect(pup_path);
+    if (!result.inspection) {
+        result.error = result.inspection.error;
+        result.message = result.inspection.message;
+        return result;
+    }
+    if (config_.maximum_entry_size == 0U || config_.maximum_total_size == 0U) {
+        result.error = PupError::EntryExtractionTooLarge;
+        result.message = failure_message(result.error);
+        return result;
+    }
+
+    std::uint64_t total_size = 0U;
+    for (const PupEntryRecord& entry : result.inspection.entries) {
+        if (entry.size > config_.maximum_entry_size ||
+            entry.size > std::numeric_limits<std::uint64_t>::max() - total_size) {
+            result.error = PupError::EntryExtractionTooLarge;
+            result.message = failure_message(result.error);
+            return result;
+        }
+        total_size += entry.size;
+        if (total_size > config_.maximum_total_size) {
+            result.error = PupError::EntryExtractionTooLarge;
+            result.message = failure_message(result.error);
+            return result;
+        }
+    }
+
+    if (destination_directory.empty() || destination_directory.filename().empty()) {
+        result.error = PupError::EntryDestinationConflict;
+        result.message = failure_message(result.error);
+        return result;
+    }
+
+    std::error_code ec;
+    const auto source_absolute = std::filesystem::weakly_canonical(pup_path, ec);
+    if (ec) {
+        result.error = PupError::OpenFailed;
+        result.message = failure_message(result.error) + ": " + ec.message();
+        return result;
+    }
+    ec.clear();
+    const auto destination_absolute =
+        std::filesystem::weakly_canonical(destination_directory, ec);
+    if (ec) {
+        result.error = PupError::EntryDestinationConflict;
+        result.message = failure_message(result.error) + ": " + ec.message();
+        return result;
+    }
+    if (destination_absolute == source_absolute ||
+        is_path_prefix(destination_absolute, source_absolute)) {
+        result.error = PupError::EntryDestinationConflict;
+        result.message = failure_message(result.error) +
+            ": destination would contain or replace the source PUP";
+        return result;
+    }
+
+    const bool destination_exists = std::filesystem::exists(destination_directory, ec);
+    if (ec || (destination_exists &&
+        (!std::filesystem::is_directory(destination_directory, ec) ||
+         std::filesystem::is_symlink(destination_directory))) || ec) {
+        result.error = PupError::EntryDestinationConflict;
+        result.message = failure_message(result.error);
+        return result;
+    }
+
+    const auto parent = destination_directory.has_parent_path()
+        ? destination_directory.parent_path() : std::filesystem::current_path();
+    std::filesystem::create_directories(parent, ec);
+    if (ec) {
+        result.error = PupError::EntryDestinationConflict;
+        result.message = failure_message(result.error) + ": " + ec.message();
+        return result;
+    }
+
+    const std::string suffix = timestamp_suffix();
+    const auto stage_directory =
+        parent / (destination_directory.filename().string() + ".stage-" + suffix);
+    const auto backup_directory =
+        parent / (destination_directory.filename().string() + ".backup-" + suffix);
+    std::filesystem::create_directory(stage_directory, ec);
+    if (ec) {
+        result.error = PupError::EntryExtractionFailed;
+        result.message = failure_message(result.error) + ": " + ec.message();
+        return result;
+    }
+
+    const auto discard_stage = [&]() {
+        std::error_code cleanup;
+        std::filesystem::remove_all(stage_directory, cleanup);
+    };
+
+    std::ifstream input(pup_path, std::ios::binary);
+    if (!input) {
+        discard_stage();
+        result.error = PupError::OpenFailed;
+        result.message = failure_message(result.error);
+        return result;
+    }
+    const std::uint64_t current_source_size = std::filesystem::file_size(pup_path, ec);
+    if (ec || current_source_size != result.inspection.file_size) {
+        discard_stage();
+        result.error = PupError::VerificationFailure;
+        result.message = "Source PUP changed after its initial inspection";
+        return result;
+    }
+
+    constexpr std::uint64_t kPupHeaderSizeLocal = 0x80U;
+    constexpr std::uint64_t kPupRecordSizeLocal = 0x20U;
+    constexpr std::size_t kCopyChunkSize = 64U * 1024U;
+    std::array<std::uint8_t, kPupRecordSizeLocal> raw_record{};
+    std::array<std::uint8_t, kCopyChunkSize> buffer{};
+
+    for (const PupEntryRecord& entry : result.inspection.entries) {
+        const std::uint64_t record_offset = kPupHeaderSizeLocal +
+            static_cast<std::uint64_t>(entry.table_index) * kPupRecordSizeLocal;
+        if (!read_at(input, record_offset, raw_record.data(), raw_record.size()) ||
+            read_u64_le(raw_record, 0U) != entry.entry_id ||
+            read_u64_le(raw_record, 8U) != entry.offset ||
+            read_u64_le(raw_record, 16U) != entry.size) {
+            discard_stage();
+            result.error = PupError::VerificationFailure;
+            result.message = "PUP entry table changed after inspection";
+            return result;
+        }
+
+        const auto output_path = stage_directory / pup_entry_filename(entry);
+        std::ofstream output(output_path, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            discard_stage();
+            result.error = PupError::EntryExtractionFailed;
+            result.message = failure_message(result.error) + ": could not create entry output";
+            return result;
+        }
+
+        input.clear();
+        input.seekg(static_cast<std::streamoff>(entry.offset), std::ios::beg);
+        if (!input.good()) {
+            discard_stage();
+            result.error = PupError::EntryExtractionFailed;
+            result.message = failure_message(result.error) + ": could not seek to entry";
+            return result;
+        }
+
+        uLong source_crc = ::crc32(0L, Z_NULL, 0U);
+        std::uint64_t remaining = entry.size;
+        while (remaining > 0U) {
+            const std::size_t count = static_cast<std::size_t>(
+                std::min<std::uint64_t>(remaining, buffer.size()));
+            if (!input.read(reinterpret_cast<char*>(buffer.data()),
+                            static_cast<std::streamsize>(count))) {
+                discard_stage();
+                result.error = PupError::EntryExtractionFailed;
+                result.message = failure_message(result.error) + ": truncated source entry";
+                return result;
+            }
+            source_crc = ::crc32(source_crc, buffer.data(), static_cast<uInt>(count));
+            output.write(reinterpret_cast<const char*>(buffer.data()),
+                         static_cast<std::streamsize>(count));
+            if (!output.good()) {
+                discard_stage();
+                result.error = PupError::EntryExtractionFailed;
+                result.message = failure_message(result.error) + ": entry write failed";
+                return result;
+            }
+            remaining -= count;
+        }
+        output.flush();
+        if (!output.good()) {
+            discard_stage();
+            result.error = PupError::EntryExtractionFailed;
+            result.message = failure_message(result.error) + ": entry flush failed";
+            return result;
+        }
+        output.close();
+
+        std::uint32_t staged_crc = 0U;
+        if (!compute_crc32_file(output_path, entry.size, staged_crc) ||
+            staged_crc != static_cast<std::uint32_t>(source_crc)) {
+            discard_stage();
+            result.error = PupError::EntryVerificationFailure;
+            result.message = failure_message(result.error) + ": " + output_path.filename().string();
+            return result;
+        }
+        result.extracted_entries.push_back(
+            PupExtractedEntry{entry, output_path, staged_crc});
+    }
+
+    std::ostringstream manifest;
+    manifest << "VITA BRU raw PUP entry export\n"
+        << "source_size=" << result.inspection.file_size << '\n'
+        << "pup_version=0x" << std::hex << result.inspection.pup_version << '\n'
+        << "firmware_version=0x" << result.inspection.firmware_version << '\n'
+        << "build_number=" << std::dec << result.inspection.build_number << '\n'
+        << "entry_count=" << result.inspection.entries.size() << '\n'
+        << "checksum=CRC32 (copy verification only; not cryptographic authentication)\n";
+    for (const auto& file : result.extracted_entries) {
+        manifest << "entry=" << file.record.table_index
+            << ",id=0x" << std::hex << file.record.entry_id
+            << ",offset=0x" << file.record.offset
+            << ",size=0x" << file.record.size
+            << ",crc32=0x" << std::setw(8) << std::setfill('0') << file.crc32
+            << ",file=" << file.file_path.filename().string() << '\n';
+    }
+    if (!write_text_file(stage_directory / "pup_entries_manifest.txt", manifest.str())) {
+        discard_stage();
+        result.error = PupError::EntryExtractionFailed;
+        result.message = failure_message(result.error) + ": manifest write failed";
+        return result;
+    }
+
+    bool backed_up = false;
+    ec.clear();
+    const bool final_exists = std::filesystem::exists(destination_directory, ec);
+    if (ec) {
+        discard_stage();
+        result.error = PupError::EntryDestinationConflict;
+        result.message = failure_message(result.error);
+        return result;
+    }
+    if (final_exists) {
+        std::filesystem::rename(destination_directory, backup_directory, ec);
+        if (ec) {
+            const std::string reason = ec.message();
+            discard_stage();
+            result.error = PupError::EntryDestinationConflict;
+            result.message = failure_message(result.error) + ": " + reason;
+            return result;
+        }
+        backed_up = true;
+    }
+
+    ec.clear();
+    std::filesystem::rename(stage_directory, destination_directory, ec);
+    if (ec) {
+        const std::string reason = ec.message();
+        if (backed_up) {
+            std::error_code restore_error;
+            std::filesystem::rename(backup_directory, destination_directory, restore_error);
+            if (restore_error) {
+                result.error = PupError::RollbackFailure;
+                result.message = failure_message(result.error) + ": " + restore_error.message();
+                return result;
+            }
+        }
+        discard_stage();
+        result.error = PupError::EntryDestinationConflict;
+        result.message = failure_message(result.error) + ": " + reason;
+        return result;
+    }
+
+    if (backed_up) {
+        std::error_code cleanup_error;
+        std::filesystem::remove_all(backup_directory, cleanup_error);
+    }
+    for (auto& file : result.extracted_entries)
+        file.file_path = destination_directory / file.file_path.filename();
+
+    result.error = PupError::None;
+    result.extracted_directory = destination_directory;
+    result.message = "Exported and CRC32-checked " +
+        std::to_string(result.extracted_entries.size()) + " raw PUP entry file(s)";
     return result;
 }
 

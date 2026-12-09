@@ -315,6 +315,28 @@ void test_key_table_provider_rejects_overlapping_or_invalid_records() {
     CHECK(error.find("invalid version range") != std::string::npos);
 }
 
+
+void test_metadata_parser_accepts_known_signature_algorithms() {
+    auto ecdsa = make_metadata();
+    const auto ecdsa_result = SceMetadataParser{}.parse(ecdsa, 0x1100U);
+    CHECK(ecdsa_result);
+    CHECK(ecdsa_result.metadata.signature_type == SceSignatureType::Ecdsa160);
+
+    auto rsa = make_metadata();
+    put32(rsa, 8U, static_cast<std::uint32_t>(SceSignatureType::Rsa2048));
+    const auto rsa_result = SceMetadataParser{}.parse(rsa, 0x1100U);
+    CHECK(rsa_result);
+    CHECK(rsa_result.metadata.signature_type == SceSignatureType::Rsa2048);
+}
+
+void test_metadata_parser_rejects_unknown_signature_algorithms() {
+    auto metadata = make_metadata();
+    put32(metadata, 8U, 0x77U);
+    const auto result = SceMetadataParser{}.parse(metadata, 0x1100U);
+    CHECK(!result);
+    CHECK(result.error == SceMetadataError::UnsupportedSignatureType);
+}
+
 void test_metadata_parser_reads_sections_and_key_vault() {
     const auto metadata = make_metadata();
     const auto result = SceMetadataParser{}.parse(metadata, 0x1100U);
@@ -615,6 +637,8 @@ int main() {
         {"metadata range and key-index validation", test_metadata_parser_rejects_invalid_ranges_and_key_indices},
         {"metadata algorithm validation", test_metadata_parser_rejects_unknown_algorithms},
         {"metadata optional-header bounds", test_metadata_parser_validates_optional_header_bounds},
+        {"known SCE signature algorithm identifiers", test_metadata_parser_accepts_known_signature_algorithms},
+        {"unknown SCE signature algorithm rejection", test_metadata_parser_rejects_unknown_signature_algorithms},
         {"exact in-memory metadata key-table resolution", test_key_table_provider_matches_exact_context_and_inclusive_bounds},
         {"metadata key-table mismatch rejection", test_key_table_provider_rejects_revision_and_version_mismatches},
         {"overlapping/invalid metadata key-table rejection", test_key_table_provider_rejects_overlapping_or_invalid_records},

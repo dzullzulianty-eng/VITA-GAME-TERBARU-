@@ -350,6 +350,81 @@ void test_rejects_final_decompressed_size_mismatch() {
     CHECK(result.error == PupError::SpkgFinalSizeMismatch);
 }
 
+
+void test_inspector_records_all_raw_entries_and_rejects_overlaps() {
+    TempDirectory temp;
+    const auto path = temp.path / "multi-entry.pup";
+    write_bytes(path, make_pup({0x17U, 0x18U}));
+    const auto inspection = PupPackageInspector{}.inspect(path);
+    CHECK(inspection);
+    CHECK(inspection.entries.size() == 2U);
+    CHECK(inspection.entries[0].table_index == 0U);
+    CHECK(inspection.entries[0].entry_id == 0x3000U);
+    CHECK(inspection.entries[1].table_index == 1U);
+    CHECK(inspection.entries[1].entry_id == 0x3001U);
+
+    auto overlapping = make_pup({0x17U, 0x18U});
+    const std::uint64_t first_entry_offset = 0x80U + 2U * 0x20U;
+    put64(overlapping, 0x80U + 0x20U + 8U, first_entry_offset);
+    const auto overlapping_path = temp.path / "overlapping.pup";
+    write_bytes(overlapping_path, overlapping);
+    const auto bad = PupPackageInspector{}.inspect(overlapping_path);
+    CHECK(!bad);
+    CHECK(bad.error == PupError::OverlappingEntryRanges);
+}
+
+void test_exports_raw_pup_entries_with_generated_names_and_manifest() {
+    TempDirectory temp;
+    const auto path = temp.path / "firmware.pup";
+    const auto source = make_pup({0x17U, 0x18U});
+    write_bytes(path, source);
+    const auto inspection = PupPackageInspector{}.inspect(path);
+    CHECK(inspection);
+    PupEntryExtractor extractor;
+    const auto destination = temp.path / "raw-entries";
+    const auto result = extractor.extract(path, destination);
+    CHECK(result);
+    CHECK(result.extracted_entries.size() == 2U);
+    CHECK(result.extracted_entries[0].file_path.filename() ==
+          "entry_0000_id_0000000000003000.bin");
+    CHECK(result.extracted_entries[1].file_path.filename() ==
+          "entry_0001_id_0000000000003001.bin");
+    for (std::size_t i = 0U; i < inspection.entries.size(); ++i) {
+        const auto& entry = inspection.entries[i];
+        const std::vector<std::uint8_t> expected(
+            source.begin() + static_cast<std::ptrdiff_t>(entry.offset),
+            source.begin() + static_cast<std::ptrdiff_t>(entry.offset + entry.size));
+        CHECK(read_bytes(result.extracted_entries[i].file_path) == expected);
+        CHECK(std::filesystem::file_size(result.extracted_entries[i].file_path) == entry.size);
+    }
+    const auto manifest = read_bytes(destination / "pup_entries_manifest.txt");
+    const std::string manifest_text(manifest.begin(), manifest.end());
+    CHECK(manifest_text.find("CRC32") != std::string::npos);
+    CHECK(manifest_text.find("not cryptographic authentication") != std::string::npos);
+}
+
+void test_entry_export_limits_and_source_destination_conflicts_preserve_data() {
+    TempDirectory temp;
+    const auto path = temp.path / "firmware.pup";
+    write_bytes(path, make_pup({0x17U}));
+    const auto destination = temp.path / "existing-export";
+    std::filesystem::create_directories(destination);
+    write_bytes(destination / "old.marker", {0xA5U});
+
+    PupEntryExtractConfig config{};
+    config.maximum_entry_size = 1024U;
+    PupEntryExtractor limited(config);
+    const auto too_large = limited.extract(path, destination);
+    CHECK(!too_large);
+    CHECK(too_large.error == PupError::EntryExtractionTooLarge);
+    CHECK(std::filesystem::exists(destination / "old.marker"));
+
+    const auto conflict = PupEntryExtractor{}.extract(path, temp.path);
+    CHECK(!conflict);
+    CHECK(conflict.error == PupError::EntryDestinationConflict);
+    CHECK(std::filesystem::exists(path));
+}
+
 void test_installs_validated_main_images_transactionally() {
     TempDirectory temp;
     const auto pup = temp.path / "main" / "PSP2UPDAT.PUP";
@@ -428,6 +503,9 @@ int main() {
         {"combined package detection", test_combined_package_is_not_mislabelled_as_one_slot},
         {"PUP table and entry-range validation", test_rejects_invalid_magic_table_and_entry_range},
         {"SCE/SPKG metadata validation", test_rejects_invalid_sce_and_spkg_metadata},
+        {"raw PUP entry inventory and overlap rejection", test_inspector_records_all_raw_entries_and_rejects_overlaps},
+        {"transactional raw PUP entry export", test_exports_raw_pup_entries_with_generated_names_and_manifest},
+        {"raw PUP export limits and destination safety", test_entry_export_limits_and_source_destination_conflicts_preserve_data},
         {"separate canonical PUP slots", test_import_stores_same_named_files_in_distinct_slots},
         {"import category mismatch", test_import_slot_mismatch_does_not_write},
         {"safe PUP replacement", test_reimport_replaces_only_matching_category},

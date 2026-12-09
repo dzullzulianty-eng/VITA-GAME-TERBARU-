@@ -41,7 +41,12 @@ enum class PupError : std::uint8_t {
     TransactionFailure,
     RollbackFailure,
     SpkgPartSequenceInvalid,
-    SpkgFinalSizeMismatch
+    SpkgFinalSizeMismatch,
+    OverlappingEntryRanges,
+    EntryExtractionTooLarge,
+    EntryExtractionFailed,
+    EntryDestinationConflict,
+    EntryVerificationFailure
 };
 
 struct SpkgHeaderInfo {
@@ -72,6 +77,13 @@ struct PupPartition {
     SpkgHeaderInfo spkg{};
 };
 
+struct PupEntryRecord {
+    std::uint32_t table_index{};
+    std::uint64_t entry_id{};
+    std::uint64_t offset{};
+    std::uint64_t size{};
+};
+
 struct PupInspection {
     PupError error{PupError::None};
     PupPackageKind kind{PupPackageKind::Unknown};
@@ -81,6 +93,7 @@ struct PupInspection {
     std::uint32_t firmware_version{};
     std::uint32_t build_number{};
     std::uint32_t entry_count{};
+    std::vector<PupEntryRecord> entries;
     std::vector<PupPartition> partitions;
     std::string message;
 
@@ -103,6 +116,43 @@ struct PupImportResult {
 class PupPackageInspector final {
 public:
     [[nodiscard]] PupInspection inspect(const std::filesystem::path& path) const;
+};
+
+struct PupEntryExtractConfig {
+    std::uint64_t maximum_entry_size{1ULL * 1024ULL * 1024ULL * 1024ULL};
+    std::uint64_t maximum_total_size{8ULL * 1024ULL * 1024ULL * 1024ULL};
+};
+
+struct PupExtractedEntry {
+    PupEntryRecord record;
+    std::filesystem::path file_path;
+    std::uint32_t crc32{};
+};
+
+struct PupEntryExtractionResult {
+    PupError error{PupError::None};
+    PupInspection inspection;
+    std::filesystem::path extracted_directory;
+    std::vector<PupExtractedEntry> extracted_entries;
+    std::string message;
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return error == PupError::None && !extracted_directory.empty() &&
+            extracted_entries.size() == inspection.entries.size();
+    }
+};
+
+// Exports the exact raw bytes of every SCEUF entry. Filenames are generated
+// from numeric table metadata; PUP contents are never used as filesystem paths.
+class PupEntryExtractor final {
+public:
+    explicit PupEntryExtractor(PupEntryExtractConfig config = {});
+    [[nodiscard]] PupEntryExtractionResult extract(
+        const std::filesystem::path& pup_path,
+        const std::filesystem::path& destination_directory) const;
+
+private:
+    PupEntryExtractConfig config_;
 };
 
 class FirmwarePackageStore final {

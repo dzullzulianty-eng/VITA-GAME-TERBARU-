@@ -230,3 +230,14 @@ The Stage 8B pipeline currently targets a finite homebrew smoke test rather than
 - Adds synthetic tests for multipart ordering and failures, live SPKG-header comparison, package-data bounds and metadata key-table rules.
 
 **Important:** The key-table adapter contains no Sony keys and does not implement Android Keystore or a key-import screen. HMAC-protected sections and full SCE/SPKG signature verification remain unsupported; they are not silently accepted. Multipart size/ordering rules are tested with synthetic fixtures and still require validation against actual authorized retail multipart PUP samples. Passing CI does not establish retail firmware bootability or game compatibility. See docs/SPKG_INTEGRITY_KEY_PROVIDER_STAGE21.md.
+
+
+## Stage 22 — Raw PUP entry extraction and integrity boundaries
+
+- Preserves every PUP table entry in the inspector result, including non-partition and auxiliary records.
+- Rejects overlapping entry byte ranges before they can be inspected or exported.
+- Adds a transactional raw-entry exporter with generated index/ID filenames, source/table rechecks, per-entry and aggregate limits, 64 KiB streaming copies, CRC32 copy verification and a manifest.
+- Protects an existing export directory until all output files pass verification and rejects destinations that contain or would replace the source PUP.
+- Classifies the two SCE metadata signature algorithm identifiers documented by the reference structures (ECDSA160 = 1 and RSA2048 = 5); unknown algorithms fail closed.
+
+**Important:** CRC32 is not a cryptographic signature. This stage exports raw PUP entries only; it does not decrypt them, verify Sony signatures, authenticate HMAC-protected segments or extract the FAT/exFAT directory trees. Signature algorithm recognition is not signature verification. Retail firmware authentication remains incomplete pending a verified signed-byte layout, signature location and trusted key source. See [docs/PUP_ENTRY_EXTRACTION_STAGE22.md](docs/PUP_ENTRY_EXTRACTION_STAGE22.md).
