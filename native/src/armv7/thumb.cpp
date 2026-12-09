@@ -120,7 +120,7 @@ StepStatus Armv7Cpu::execute_thumb(std::uint16_t opcode, std::uint32_t current_a
     // High-register ADD/CMP/MOV and BX/BLX.
     if ((opcode & 0xFC00U) == 0x4400U) {
         const unsigned operation = (opcode >> 8U) & 3U;
-        const unsigned rd = ((opcode >> 7U) & 8U) | (opcode & 7U), rm = (opcode >> 3U) & 0xFU;
+        const unsigned rd = ((opcode >> 4U) & 8U) | (opcode & 7U), rm = (opcode >> 3U) & 0xFU;
         const std::uint32_t lhs = read_operand_register(rd), rhs = read_operand_register(rm);
         if (operation == 0U) { const std::uint32_t value = lhs + rhs; if (rd == 15U) write_pc_thumb(value); else registers_[rd] = value; }
         else if (operation == 1U) set_nzcv(add_with_carry(lhs, ~rhs, true));
