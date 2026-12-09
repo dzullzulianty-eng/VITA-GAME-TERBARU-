@@ -11,6 +11,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Vulkan loader and software driver
+        run: sudo apt-get update && sudo apt-get install --yes libvulkan-dev mesa-vulkan-drivers
       - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DVITABRU_BUILD_TESTS=ON
       - name: Compile native targets
@@ -23,6 +25,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Vulkan loader and software driver
+        run: sudo apt-get update && sudo apt-get install --yes libvulkan-dev mesa-vulkan-drivers
       - name: Configure CMake with AddressSanitizer and UndefinedBehaviorSanitizer
         run: >-
           cmake -S . -B build-sanitized -DCMAKE_BUILD_TYPE=Debug
@@ -37,7 +41,7 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --test-dir build-sanitized --output-on-failure
 
-  android-arm64-gles3-build:
+  android-arm64-gles3-vulkan-build:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -58,5 +62,5 @@ jobs:
           -DANDROID_PLATFORM=android-24
           -DVITABRU_BUILD_TESTS=OFF
           -DCMAKE_BUILD_TYPE=Release
-      - name: Compile Android GLES 3 backend
+      - name: Compile Android GLES 3 and Vulkan backends
         run: cmake --build build-android-arm64 --parallel 2
