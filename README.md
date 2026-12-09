@@ -1,6 +1,6 @@
 # VITA BRU
 
-Android-first PlayStation Vita emulator foundation using a native C++20 core. The repository contains an ARMv7 interpreter subset, software physical/virtual memory, a bounded ELF/SELF loader, SCE module metadata parsing and linking, explicit HLE dispatch, an early kernel runtime, a GXM guest command front end, and a first OpenGL ES 3 backend with a 0.75x internal render scale. It is not yet a complete or runnable PS Vita emulator: shader translation, Vita surface/texture decoding, full firmware/HLE, isolated process MMU, Android EGL/JNI application integration, and APK packaging remain incomplete.
+Android-first PlayStation Vita emulator foundation using a native C++20 core. The repository contains an ARMv7 interpreter subset, software physical/virtual memory, a bounded ELF/SELF loader, SCE module metadata parsing and linking, explicit HLE dispatch, an early kernel runtime, a GXM guest command front end, an OpenGL ES 3 backend, and a Vulkan off-screen renderer with a 0.75x internal render scale. A small verified firmware 3.60 HLE catalog is wired into the boot path. It is not yet a complete or runnable PS Vita emulator: GXP/USSE shader translation, Vita surface/texture decoding, broad firmware/HLE coverage, isolated process MMU, Android EGL/Vulkan/JNI application integration, and APK packaging remain incomplete.
 
 ## Stage 1 — ARMv7 CPU interpreter
 
@@ -83,9 +83,9 @@ See docs/GXM_STAGE7A.md for the implemented API subset, safety rules, tests, and
 This is still not a complete PS Vita emulator and cannot yet promise commercial game compatibility or prevent all blank screens/crashes.
 
 - CPU: ARMv7/Thumb remains a subset; CPU-C adds bounded A32 VFPv3-D16 scalar operations and CPU-D adds a bounded A32 integer NEON subset. CP15, hardware MMU/TLB behavior, cycle accuracy and many exception semantics remain missing.
-- Kernel/runtime: process records share one VirtualMemory; process address-space isolation, preemption, blocking wait queues, timeouts, priority inheritance, TLS, full syscall/HLE coverage and verified firmware NID databases remain missing.
+- Kernel/runtime: process records still share one VirtualMemory; process address-space isolation, preemption, blocking wait queues, timeouts, priority inheritance and TLS remain missing. Stage 15 adds only six verified firmware 3.60 user-mode HLE entries (thread/process ID and bounded C memory routines); a broad firmware NID database and full syscall coverage remain missing.
 - Modules/filesystem: Stage 13 adds bounded ZIP/VPK import for already-readable application folders. Firmware discovery, application file-system services, VPK signature verification, retail PKG installation and package-specific services remain incomplete.
-- Graphics: Stage 14 adds a bounded OpenGL ES 3 backend, off-screen color/depth targets, translated-shader registration, indexed draws, checked vertex-stream snapshots and explicit framebuffer presentation. Default internal rendering is 0.75x in each dimension (56.25% of full-resolution pixels), with linear upscale and aspect-ratio fit. This backend is not a GXP/USSE translator: guest programs must be translated and registered separately. Vita PBE/ZLS color/depth surface backing, texture formats/swizzles/compression, palettes, uniforms, broader pipeline state, synchronization and guest display-queue semantics are not yet implemented; non-null unsupported guest surface records fail explicitly. Android EGL lifecycle/JNI and window-surface integration are also not yet in the repository. Native tests use a mock GLES dispatch and do not measure Mali/Helio performance or prove game rendering.
+- Graphics: Stage 14 adds OpenGL ES 3 off-screen rendering; Stage 15 adds a Vulkan off-screen renderer with RGBA8/depth targets, explicit SPIR-V program registration, indexed draws, guest vertex/index upload validation, bounded allocations, and an aspect-preserving output-image blit path. Default internal rendering is 0.75x per dimension (56.25% of full-resolution pixels). Vulkan device/queue/command-pool handles are borrowed; Android surface/swapchain lifecycle and final presentation remain caller responsibilities. Neither backend translates Vita GXP/USSE yet: guest programs must first be translated and registered. Vita PBE/ZLS surface backing, texture formats/swizzles/compression, palettes, uniforms/descriptors, broad pipeline state, synchronization and guest display-queue semantics remain incomplete; non-null unsupported guest surface records fail explicitly. No Mali/Helio device benchmark has been performed, and the smoke tests do not prove commercial-game rendering.
 - Platform: no Android UI/JNI integration, audio/input backend or APK packaging is present.
 - Loader: only documented ELF/SELF profiles and selected relocation codes are supported; encrypted retail SELF, unsupported relocation variants, branch veneers/interworking and TLS remain unsupported. ZIP import does not decrypt or bypass retail package protection.
 
@@ -93,13 +93,13 @@ Passing native tests verifies only the synthetic code paths covered by those tes
 
 ## Build and run native tests
 
-Requirements: CMake 3.22+, a C++20 compiler and zlib development headers/library.
+Requirements: CMake 3.22+, a C++20 compiler, zlib development headers/library, and Vulkan development headers/loader for native builds (for example libvulkan-dev on Ubuntu).
 
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
     cmake --build build --parallel
     ctest --test-dir build --output-on-failure
 
-The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the native static library once its toolchain file and an available zlib package/library are supplied. APK/JNI integration is planned for a later stage.
+The native core links zlib through `ZLIB::ZLIB` and Vulkan through `Vulkan::Vulkan`. The Android NDK provides Vulkan headers/system library; configure with the NDK toolchain and an available zlib package/library. APK/JNI and window/swapchain integration are planned for a later stage.
 
 ## Repository layout
 
@@ -112,7 +112,8 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
     │   ├── ELF_SELF_LOADER_STAGE3.md
     │   ├── ELF_SELF_LOADER_STAGE4.md
     │   ├── SCE_MODULE_LINKER_STAGE5.md
-    │   └── GXM_GLES3_RENDERER_STAGE14.md
+    │   ├── GXM_GLES3_RENDERER_STAGE14.md
+    │   └── GXM_VULKAN_HLE_STAGE15.md
     └── native/
         ├── CMakeLists.txt
         ├── include/vitabru/
@@ -130,7 +131,8 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
         └── tests/
             ├── armv7 and kernel subsystem tests
             ├── gxm_runtime_tests.cpp
-            └── gles3_backend_tests.cpp
+            ├── gles3_backend_tests.cpp
+            └── vulkan_backend_tests.cpp
 
 Extend this project in small testable increments. Do not claim console/game compatibility from subsystem smoke tests alone.
 
@@ -190,3 +192,13 @@ This is an archive intake/install step, not a commercial-game compatibility mile
 - Rejects missing translated shader pairs, unsupported guest surface/depth/sync records, unsupported multisample modes and unimplemented flags instead of reporting a false successful draw.
 
 See docs/GXM_GLES3_RENDERER_STAGE14.md. This is a renderer backend foundation, not an end-to-end Vita GPU implementation. GXP/USSE parsing and translation, PBE/ZLS surface interpretation, texture decoding, guest uniforms/samplers, full GXM state, synchronization/display queue, EGL/JNI activity integration and actual Android hardware testing remain necessary. A passing mock-dispatch test does not demonstrate that a commercial title renders.
+
+
+## Stage 15 — Vulkan renderer and verified firmware HLE
+
+- Adds a Vulkan off-screen GXM backend alongside GLES3, with 0.75x render targets, depth/color attachments, explicitly registered translated SPIR-V programs, bounded guest stream uploads, a supported primitive/pipeline subset and caller-recorded output blit.
+- Adds a native Vulkan driver smoke test when a physical device/graphics queue is available, plus Android arm64-v8a Vulkan link/compile coverage.
+- Expands the firmware 3.60 HLE catalog with thread/process ID and bounded memcpy/memmove/memset/memcmp implementations, and installs/reuses those exact catalog entries in the boot pipeline.
+- Unknown firmware versions, unknown NIDs, unsupported scene surfaces, synchronization objects and unimplemented GPU semantics are rejected rather than mapped to generic success.
+
+See docs/GXM_VULKAN_HLE_STAGE15.md for audited scope, NIDs, ABI details, resource limits, test coverage and remaining blockers. This stage does not yet translate GXP/USSE programs or render commercial Vita titles.
