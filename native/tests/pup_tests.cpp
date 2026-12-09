@@ -171,7 +171,7 @@ public:
         }
         const auto bytes = partition.type_id == 0x18U ? make_exfat_image() : make_fat_image();
         const auto output_bytes = partition.type_id == invalid_type
-            ? std::vector<std::uint8_t>(2048U, 0U) : bytes;
+            ? std::vector<std::uint8_t>(4096U, 0U) : bytes;
         plaintext.write(reinterpret_cast<const char*>(output_bytes.data()),
                         static_cast<std::streamsize>(output_bytes.size()));
         return plaintext.good();

@@ -667,27 +667,6 @@ FirmwareInstallResult PupFirmwareInstaller::install(
         return result;
     }
 
-    std::error_code ec;
-    const std::filesystem::path parent = destination_directory.has_parent_path()
-        ? destination_directory.parent_path() : std::filesystem::current_path();
-    std::filesystem::create_directories(parent, ec);
-    if (ec) {
-        result.error = PupError::DestinationError;
-        result.message = failure_message(result.error) + ": " + ec.message();
-        return result;
-    }
-    const std::string suffix = timestamp_suffix();
-    const std::filesystem::path stage_directory =
-        parent / (destination_directory.filename().string() + ".stage-" + suffix);
-    const std::filesystem::path backup_directory =
-        parent / (destination_directory.filename().string() + ".backup-" + suffix);
-    std::filesystem::create_directory(stage_directory, ec);
-    if (ec) {
-        result.error = PupError::DestinationError;
-        result.message = failure_message(result.error) + ": " + ec.message();
-        return result;
-    }
-
     // Validate every filesystem partition group before creating or replacing
     // any image. A zero part_count is accepted only for a single legacy part.
     std::map<std::uint8_t, std::vector<const PupPartition*>> partition_groups;
