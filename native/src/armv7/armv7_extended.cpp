@@ -103,20 +103,30 @@ std::optional<StepStatus> Armv7Cpu::execute_arm_extended(
         const auto saturate = [](std::int64_t value, bool& did_saturate) noexcept {
             constexpr std::int64_t min_value = std::numeric_limits<std::int32_t>::min();
             constexpr std::int64_t max_value = std::numeric_limits<std::int32_t>::max();
-            if (value < min_value) { did_saturate = true; return static_cast<std::int32_t>(min_value); }
-            if (value > max_value) { did_saturate = true; return static_cast<std::int32_t>(max_value); }
+            if (value < min_value) {
+                did_saturate = true;
+                return static_cast<std::int32_t>(min_value);
+            }
+            if (value > max_value) {
+                did_saturate = true;
+                return static_cast<std::int32_t>(max_value);
+            }
             return static_cast<std::int32_t>(value);
         };
+
         const std::int64_t lhs = static_cast<std::int32_t>(registers_[rm]);
         const std::int64_t rhs = static_cast<std::int32_t>(registers_[rn]);
-        std::int64_t value = 0;
-        if (operation == 0U || operation == 2U) {
-            value = operation == 0U ? lhs + rhs : lhs - rhs;
-        } else {
-            const std::int32_t doubled = saturate(rhs * 2, saturated);
-            value = operation == 1U ? lhs + static_cast<std::int64_t>(doubled)
-                                    : lhs - static_cast<std::int64_t>(doubled);
-        }
+
+        // ARM encoding opc[22:21]: 00=QADD, 01=QSUB, 10=QDADD, 11=QDSUB.
+        // The doubling stage of QDADD/QDSUB saturates independently before
+        // the final add/subtract stage is saturated.
+        const bool subtract = operation == 1U || operation == 3U;
+        const bool double_rhs = operation == 2U || operation == 3U;
+        const std::int64_t adjusted_rhs = double_rhs
+            ? static_cast<std::int64_t>(saturate(rhs * 2, saturated))
+            : rhs;
+        const std::int64_t value = subtract ? lhs - adjusted_rhs : lhs + adjusted_rhs;
+
         registers_[rd] = static_cast<std::uint32_t>(saturate(value, saturated));
         if (saturated) cpsr_ |= cpsr::Q;
         return StepStatus::Executed;

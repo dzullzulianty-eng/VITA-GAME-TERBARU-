@@ -5,8 +5,12 @@
 namespace vitabru::armv7 {
 namespace {
 [[nodiscard]] constexpr std::int32_t sign_extend(std::uint32_t value, unsigned bits) noexcept {
-    const std::uint32_t sign = 1U << (bits - 1U);
-    return static_cast<std::int32_t>((value ^ sign) - sign);
+    const std::uint64_t mask = (std::uint64_t{1} << bits) - 1U;
+    const std::uint64_t sign = std::uint64_t{1} << (bits - 1U);
+    std::int64_t extended = static_cast<std::int64_t>(static_cast<std::uint64_t>(value) & mask);
+    if ((static_cast<std::uint64_t>(extended) & sign) != 0U)
+        extended -= static_cast<std::int64_t>(std::uint64_t{1} << bits);
+    return static_cast<std::int32_t>(extended);
 }
 }
 
