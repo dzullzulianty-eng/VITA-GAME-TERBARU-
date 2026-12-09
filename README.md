@@ -193,7 +193,7 @@ This is an archive intake/install step, not a commercial-game compatibility mile
 
 ## Stage 14 — GLES 3 scaled GXM renderer foundation
 
-- Adds an Android GLES 3 dispatch adapter and a platform-neutral native backend. The EGL owner must create and make the GLES context current before backend initialization; the backend enforces single-thread GL ownership.
+- Adds an Android GLES 3 dispatch adapter and a platform-neutral native backend, cross-compiled in CI for Android arm64-v8a. The EGL owner must create and make the GLES context current before backend initialization; the backend enforces single-thread GL ownership.
 - Allocates per-GXM-render-target RGBA8 color textures, DEPTH24_STENCIL8 renderbuffers and framebuffer objects at the configured internal scale.
 - Defaults to 0.75x width and 0.75x height. For a 960x544 guest target this is 720x408 (56.25% of full-resolution pixel count) before linear upscale.
 - Enforces GLES maximum texture size and a default aggregate budget of 1,048,576 internal pixels across all active targets (about 8 MiB for RGBA8 + DEPTH24_STENCIL8 attachments); vertex uploads are capped at 8 MiB per draw by default.

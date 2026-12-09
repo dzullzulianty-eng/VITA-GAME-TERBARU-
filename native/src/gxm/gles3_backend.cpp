@@ -733,7 +733,7 @@ Error Gles3Backend::register_translated_program(const TranslatedProgramPair& des
             if (scalar_bytes == 0U || attribute.component_count == 0U ||
                 attribute.component_count > 4U || attribute.stream_index >= kMaximumVertexStreams ||
                 attribute.location >= static_cast<std::uint32_t>(maximum_vertex_attributes_) ||
-                attribute.location >= occupied_locations.size() || attribute.stride == 0U ||
+                attribute.stride == 0U ||
                 static_cast<std::uint64_t>(attribute.offset) +
                     static_cast<std::uint64_t>(scalar_bytes) * attribute.component_count > attribute.stride ||
                 occupied_locations[attribute.location]) {

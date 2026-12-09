@@ -73,4 +73,4 @@ The GLES backend test target injects a fake GLES dispatch and validates:
 - aggregate internal-pixel budget across simultaneous render targets.
 - GL thread ownership, incomplete framebuffer/MSAA errors and GL error propagation.
 
-Native CTest and ASan/UBSan validate these host-side contracts. They do not execute the Android GLES driver, verify a Mali GPU, translate Vita shaders, render retail game frames, or prove commercial game compatibility.
+Native CTest and ASan/UBSan validate the host-side contracts, and the CI additionally cross-compiles the Android arm64-v8a target with the NDK (including the Android GLES3 symbol adapter). The Android cross-build verifies compilation/link configuration only: it does not execute the Android GLES driver, verify a Mali GPU, translate Vita shaders, render retail game frames, or prove commercial game compatibility.
