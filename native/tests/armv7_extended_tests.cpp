@@ -247,7 +247,7 @@ void test_thumb2_blx_immediate_switches_to_a32() {
     AddressSpace memory;
     memory.map(0x0100U, 0x100U, AddressSpace::ReadWriteExecute);
     memory.write16(0x0100U, 0xF000U);
-    memory.write16(0x0102U, 0xC000U); // BLX immediate, zero displacement
+    memory.write16(0x0102U, 0xE800U); // BLX immediate, zero displacement (J1=J2=1)
     memory.write32(0x0104U, 0xE3A00009U); // MOV r0, #9 in A32 state
     Armv7Cpu cpu(memory);
     cpu.reset(0x0100U, true);
