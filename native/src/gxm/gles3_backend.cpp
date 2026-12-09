@@ -254,14 +254,16 @@ Error Gles3Backend::fail(Error error, const char* message) noexcept {
 
 Error Gles3Backend::check_gl(const char* operation) noexcept {
     if (!api_.get_error) return fail(Error::BackendFailure, "glGetError entry point is unavailable");
-    gl::Enum error = GL_NO_ERROR;
+    gl::Enum first_error = GL_NO_ERROR;
     for (unsigned i = 0U; i < 16U; ++i) {
-        error = api_.get_error();
-        if (error == GL_NO_ERROR) return Error::None;
+        const gl::Enum error = api_.get_error();
+        if (error == GL_NO_ERROR) break;
+        if (first_error == GL_NO_ERROR) first_error = error;
     }
+    if (first_error == GL_NO_ERROR) return Error::None;
     try {
         last_error_ = std::string(operation ? operation : "GLES operation") +
-                      " generated GL error " + gl_error_string(error);
+                      " generated GL error " + gl_error_string(first_error);
     } catch (...) {
         last_error_ = "GLES operation generated a GL error";
     }
@@ -498,38 +500,56 @@ Error Gles3Backend::initialize(const InitializeInfo& info) noexcept {
         return fail(Error::InvalidValue, "GLES renderer scale must be 0.25..1.0 and resource limits must be non-zero");
     }
 
-    gl_thread_ = std::this_thread::get_id();
-    const unsigned char* version = api_.get_string(GL_VERSION);
-    if (version == nullptr) {
-        return fail(Error::BackendFailure, "No current GLES context on the calling thread");
-    }
-    const std::string version_string(reinterpret_cast<const char*>(version));
-    if (version_string.find("OpenGL ES 3") == std::string::npos) {
-        gl_thread_ = {};
-        return fail(Error::Unsupported, "The GXM GLES backend requires an OpenGL ES 3.x context");
-    }
+    try {
+        gl_thread_ = std::this_thread::get_id();
+        const unsigned char* version = api_.get_string(GL_VERSION);
+        if (version == nullptr) {
+            gl_thread_ = {};
+            return fail(Error::BackendFailure, "No current GLES context on the calling thread");
+        }
+        const std::string version_string(reinterpret_cast<const char*>(version));
+        if (version_string.find("OpenGL ES 3") == std::string::npos) {
+            gl_thread_ = {};
+            return fail(Error::Unsupported, "The GXM GLES backend requires an OpenGL ES 3.x context");
+        }
 
-    api_.get_integerv(GL_MAX_TEXTURE_SIZE, &maximum_texture_size_);
-    api_.get_integerv(GL_MAX_VERTEX_ATTRIBS, &maximum_vertex_attributes_);
-    if (maximum_texture_size_ < 64 || maximum_vertex_attributes_ < 8) {
+        api_.get_integerv(GL_MAX_TEXTURE_SIZE, &maximum_texture_size_);
+        api_.get_integerv(GL_MAX_VERTEX_ATTRIBS, &maximum_vertex_attributes_);
+        if (maximum_texture_size_ < 64 || maximum_vertex_attributes_ < 8) {
+            gl_thread_ = {};
+            maximum_texture_size_ = 0;
+            maximum_vertex_attributes_ = 0;
+            return fail(Error::Unsupported, "GLES device limits are too small for the GXM renderer");
+        }
+
+        enabled_attributes_.reserve(static_cast<std::size_t>(maximum_vertex_attributes_));
+        stats_ = {};
+        stats_.maximum_texture_size = static_cast<std::uint32_t>(maximum_texture_size_);
+        const Error resources = create_present_resources();
+        if (resources != Error::None) {
+            destroy_gl_resources();
+            gl_thread_ = {};
+            maximum_texture_size_ = 0;
+            maximum_vertex_attributes_ = 0;
+            return resources;
+        }
+        initialized_ = true;
+        last_error_.clear();
+        (void)info;
+        return Error::None;
+    } catch (const std::bad_alloc&) {
+        destroy_gl_resources();
         gl_thread_ = {};
         maximum_texture_size_ = 0;
         maximum_vertex_attributes_ = 0;
-        return fail(Error::Unsupported, "GLES device limits are too small for the GXM renderer");
-    }
-
-    stats_ = {};
-    stats_.maximum_texture_size = static_cast<std::uint32_t>(maximum_texture_size_);
-    const Error resources = create_present_resources();
-    if (resources != Error::None) {
+        return fail(Error::OutOfMemory, "Host allocation failed while initializing the GLES renderer");
+    } catch (...) {
         destroy_gl_resources();
         gl_thread_ = {};
-        return resources;
+        maximum_texture_size_ = 0;
+        maximum_vertex_attributes_ = 0;
+        return fail(Error::BackendFailure, "Unexpected exception while initializing the GLES renderer");
     }
-    initialized_ = true;
-    last_error_.clear();
-    (void)info;
-    return Error::None;
 }
 
 Error Gles3Backend::terminate() noexcept {
@@ -582,7 +602,7 @@ Error Gles3Backend::create_render_target(std::uint32_t handle,
         return fail(Error::InvalidHandle, "Render-target handle is zero or already exists");
     if (info.width == 0U || info.height == 0U)
         return fail(Error::InvalidValue, "Render-target dimensions must be non-zero");
-    if (info.multisample_mode != 0U || (info.flags & ~1U) != 0U)
+    if (info.multisample_mode != 0U || info.flags != 0U)
         return fail(Error::Unsupported, "This low-overhead GLES backend supports non-MSAA color targets only");
 
     TargetState target;
@@ -689,49 +709,55 @@ Error Gles3Backend::register_translated_program(const TranslatedProgramPair& des
     if (!valid_pipeline_state(description.state))
         return fail(Error::InvalidValue, "Translated program contains an invalid GLES pipeline state");
 
-    std::set<std::uint32_t> locations;
-    for (const VertexAttributeLayout& attribute : description.attributes) {
-        const std::uint32_t scalar_bytes = element_scalar_bytes(attribute.scalar_type);
-        if (scalar_bytes == 0U || attribute.component_count == 0U ||
-            attribute.component_count > 4U || attribute.stream_index >= kMaximumVertexStreams ||
-            attribute.location >= static_cast<std::uint32_t>(maximum_vertex_attributes_) ||
-            attribute.stride == 0U ||
-            static_cast<std::uint64_t>(attribute.offset) +
-                static_cast<std::uint64_t>(scalar_bytes) * attribute.component_count > attribute.stride ||
-            !locations.insert(attribute.location).second) {
-            return fail(Error::InvalidValue, "Translated vertex attribute layout is invalid or exceeds GLES limits");
-        }
-    }
-
-    const gl::UInt program = link_program(description.vertex_shader_source,
-        description.fragment_shader_source, description.attributes);
-    if (program == 0U) return Error::BackendFailure;
-
-    const std::uint64_t key = program_key(description.guest_vertex_program,
-                                          description.guest_fragment_program);
+    gl::UInt program = 0U;
     try {
+        std::array<bool, 256U> occupied_locations{};
+        for (const VertexAttributeLayout& attribute : description.attributes) {
+            const std::uint32_t scalar_bytes = element_scalar_bytes(attribute.scalar_type);
+            if (scalar_bytes == 0U || attribute.component_count == 0U ||
+                attribute.component_count > 4U || attribute.stream_index >= kMaximumVertexStreams ||
+                attribute.location >= static_cast<std::uint32_t>(maximum_vertex_attributes_) ||
+                attribute.location >= occupied_locations.size() || attribute.stride == 0U ||
+                static_cast<std::uint64_t>(attribute.offset) +
+                    static_cast<std::uint64_t>(scalar_bytes) * attribute.component_count > attribute.stride ||
+                occupied_locations[attribute.location]) {
+                return fail(Error::InvalidValue, "Translated vertex attribute layout is invalid or exceeds GLES limits");
+            }
+            occupied_locations[attribute.location] = true;
+        }
+
+        program = link_program(description.vertex_shader_source,
+            description.fragment_shader_source, description.attributes);
+        if (program == 0U) return Error::BackendFailure;
+
+        const Error gl_status = check_gl("linking translated GXM pipeline");
+        if (gl_status != Error::None) {
+            api_.delete_program(program);
+            return gl_status;
+        }
+
+        ProgramState replacement;
+        replacement.program = program;
+        replacement.attributes = description.attributes;
+        replacement.state = description.state;
+
+        const std::uint64_t key = program_key(description.guest_vertex_program,
+                                              description.guest_fragment_program);
         auto found = programs_.find(key);
         if (found == programs_.end()) {
-            ProgramState state;
-            state.program = program;
-            state.attributes = description.attributes;
-            state.state = description.state;
-            programs_.emplace(key, std::move(state));
+            programs_.emplace(key, std::move(replacement));
         } else {
             const gl::UInt previous = found->second.program;
-            found->second.program = program;
-            found->second.attributes = description.attributes;
-            found->second.state = description.state;
+            found->second = std::move(replacement);
             if (previous != 0U) api_.delete_program(previous);
         }
-        const Error status = check_gl("registering translated GXM program pair");
-        return status;
+        return Error::None;
     } catch (const std::bad_alloc&) {
-        api_.delete_program(program);
+        if (program != 0U) api_.delete_program(program);
         return fail(Error::OutOfMemory, "Host allocation failed caching translated GXM program pair");
     } catch (...) {
-        api_.delete_program(program);
-        return fail(Error::BackendFailure, "Unexpected failure caching translated GXM program pair");
+        if (program != 0U) api_.delete_program(program);
+        return fail(Error::BackendFailure, "Unexpected failure registering translated GXM program pair");
     }
 }
 
@@ -758,6 +784,13 @@ Error Gles3Backend::submit_scene(const ScenePacket& scene,
     if (target == targets_.end())
         return fail(Error::InvalidHandle, "Scene references an unknown GLES render target");
 
+    const auto cleanup_bindings = [this]() noexcept {
+        api_.use_program(0U);
+        api_.bind_vertex_array(0U);
+        api_.bind_buffer(GL_ARRAY_BUFFER, 0U);
+        api_.bind_framebuffer(GL_FRAMEBUFFER, 0U);
+    };
+    try {
     // These guest records contain Vita PBE/ZLS layout and backing-memory semantics.
     // They are not interchangeable with the private GLES FBO; reject until decoded.
     if (scene.color_surface != 0U || scene.depth_stencil_surface != 0U ||
@@ -960,6 +993,13 @@ Error Gles3Backend::submit_scene(const ScenePacket& scene,
     api_.bind_framebuffer(GL_FRAMEBUFFER, 0U);
     ++stats_.submitted_scenes;
     return check_gl("submitting GXM scene");
+    } catch (const std::bad_alloc&) {
+        cleanup_bindings();
+        return fail(Error::OutOfMemory, "Host allocation failed while submitting GXM scene");
+    } catch (...) {
+        cleanup_bindings();
+        return fail(Error::BackendFailure, "Unexpected exception while submitting GXM scene");
+    }
 }
 
 Error Gles3Backend::present(std::uint32_t render_target_handle,

@@ -363,6 +363,18 @@ void test_backend_rejects_non_owner_thread_and_scale_change_with_live_target() {
     CHECK(backend.terminate()==Error::None);
 }
 
+void test_gl_error_is_not_discarded_during_target_creation() {
+    fake=FakeGlState{};
+    Gles3Backend backend(fake_api());
+    CHECK(backend.initialize({})==Error::None);
+    RenderTargetInfo info;info.width=960U;info.height=544U;
+    fake.error=0x0502U;
+    CHECK(backend.create_render_target(3U,info)==Error::BackendFailure);
+    CHECK(backend.destroy_render_target(3U)==Error::InvalidHandle);
+    CHECK(backend.last_error().find("0x502")!=std::string::npos);
+    CHECK(backend.terminate()==Error::None);
+}
+
 void test_backend_multisample_and_gl_failures_are_explicit() {
     fake=FakeGlState{};
     Gles3Backend backend(fake_api());
@@ -371,7 +383,9 @@ void test_backend_multisample_and_gl_failures_are_explicit() {
     CHECK(backend.create_render_target(9U,info)==Error::Unsupported);
 
     fake.framebuffer_status=0x8CD6U;
-    info.multisample_mode=0U;
+    info.multisample_mode=0U;info.flags=1U;
+    CHECK(backend.create_render_target(10U,info)==Error::Unsupported);
+    info.flags=0U;
     CHECK(backend.create_render_target(10U,info)==Error::BackendFailure);
     CHECK(backend.destroy_render_target(10U)==Error::InvalidHandle);
     CHECK(backend.terminate()==Error::None);
@@ -387,6 +401,7 @@ int main() {
         {"untranslated guest shader and unknown surface rejection",test_backend_rejects_untranslated_program_and_guest_surface_records},
         {"vertex layout and User memory validation",test_backend_validates_vertex_layout_and_user_memory},
         {"GL thread ownership and safe render-scale changes",test_backend_rejects_non_owner_thread_and_scale_change_with_live_target},
+        {"GL errors are reported rather than swallowed",test_gl_error_is_not_discarded_during_target_creation},
         {"unsupported multisample and incomplete framebuffer errors",test_backend_multisample_and_gl_failures_are_explicit},
     };
     unsigned passed=0U;
