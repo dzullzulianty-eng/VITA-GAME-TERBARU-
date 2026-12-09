@@ -124,6 +124,9 @@ void test_homebrew_elf_boot_runs_guest_hle_and_exit(){
  CHECK(std::any_of(diagnostics.begin(),diagnostics.end(),[](const BootDiagnostic& item){
   return item.message.find("Created main thread id=")!=std::string::npos&&item.guest_address==0x83000000U;
  }));
+ CHECK(std::any_of(diagnostics.begin(),diagnostics.end(),[](const BootDiagnostic& item){
+  return item.message.find("Verified firmware HLE catalogue 3.60")!=std::string::npos;
+ }));
  CHECK(process->title_id=="VBRU00042");CHECK(!process->address_space_isolated);
  CHECK(physical.region_count()==0U);CHECK(vm.mapping_count()==0U);
 }

@@ -3,26 +3,42 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <array>
+#include <stdexcept>
+#include <limits>
+#include <new>
+#include <utility>
 
 namespace vitabru::armv7 {
 namespace {
 
-constexpr std::array<SceVerifiedNidEntry, 1U> kCatalog{{
-    {
-        "3.60",
-        "SceLibKernel",
-        0xF9C9C52FU,
-        "SceLibKernel",
-        0xCAE9ACE6U,
-        "sceKernelGetThreadId",
-        SceVerifiedSymbolKind::Function,
-        0x0FB972F9U,
-        1U,
-        0U,
-        "SceUID / int32",
-        "AAPCS32 core registers; no arguments; result in r0",
-        "vitasdk/vita-headers db/360/SceLibKernel.yml"
-    }
+constexpr std::uint32_t kMaximumGuestHleMemoryBytes = 64U * 1024U * 1024U;
+
+constexpr std::array<SceVerifiedNidEntry, 6U> kCatalog{{
+    {"3.60", "SceLibKernel", 0xF9C9C52FU, "SceLibKernel", 0xCAE9ACE6U,
+     "sceKernelGetThreadId", SceVerifiedSymbolKind::Function, 0x0FB972F9U, 1U, 0U,
+     "SceUID / int32", "AAPCS32: no arguments; return thread UID in r0",
+     "vitasdk/vita-headers db/360/SceLibKernel.yml"},
+    {"3.60", "SceLibKernel", 0xF9C9C52FU, "SceLibKernel", 0xCAE9ACE6U,
+     "sceClibMemcpy", SceVerifiedSymbolKind::Function, 0x14E9DBD7U, 1U, 3U,
+     "void* / r0", "AAPCS32: r0=dst, r1=src, r2=size; return dst in r0",
+     "vitasdk/vita-headers db/360/SceLibKernel.yml"},
+    {"3.60", "SceLibKernel", 0xF9C9C52FU, "SceLibKernel", 0xCAE9ACE6U,
+     "sceClibMemmove", SceVerifiedSymbolKind::Function, 0x736753C8U, 1U, 3U,
+     "void* / r0", "AAPCS32: r0=dst, r1=src, r2=size; overlap-safe; return dst in r0",
+     "vitasdk/vita-headers db/360/SceLibKernel.yml"},
+    {"3.60", "SceLibKernel", 0xF9C9C52FU, "SceLibKernel", 0xCAE9ACE6U,
+     "sceClibMemset", SceVerifiedSymbolKind::Function, 0x632980D7U, 1U, 3U,
+     "void* / r0", "AAPCS32: r0=dst, r1=value, r2=size; return dst in r0",
+     "vitasdk/vita-headers db/360/SceLibKernel.yml"},
+    {"3.60", "SceLibKernel", 0xF9C9C52FU, "SceLibKernel", 0xCAE9ACE6U,
+     "sceClibMemcmp", SceVerifiedSymbolKind::Function, 0x9CC2BFDFU, 1U, 3U,
+     "int32", "AAPCS32: r0=lhs, r1=rhs, r2=size; signed ordering result in r0",
+     "vitasdk/vita-headers db/360/SceLibKernel.yml"},
+    {"3.60", "SceKernelThreadMgr", 0xF46ED7B2U, "SceThreadmgr", 0x859A24B1U,
+     "sceKernelGetProcessId", SceVerifiedSymbolKind::Function, 0x9DCB4B7AU, 1U, 0U,
+     "SceUID / int32", "AAPCS32: no arguments; return process UID in r0",
+     "vitasdk/vita-headers db/360/SceKernelThreadMgr.yml"}
 }};
 
 [[nodiscard]] bool user_range(
@@ -53,6 +69,119 @@ constexpr std::array<SceVerifiedNidEntry, 1U> kCatalog{{
     return true;
 }
 
+[[nodiscard]] std::uint32_t required_argument(HleCallContext& context, std::size_t index) {
+    const auto value = context.argument_word(index);
+    if (!value) throw std::runtime_error("HLE argument is not readable from AAPCS32 registers/stack");
+    return *value;
+}
+
+[[nodiscard]] std::int32_t guest_memcpy(HleCallContext& context, bool overlap_safe) {
+    const std::uint32_t destination = required_argument(context, 0U);
+    const std::uint32_t source = required_argument(context, 1U);
+    const std::uint32_t size = required_argument(context, 2U);
+    if (size == 0U) return static_cast<std::int32_t>(destination);
+    if (size > kMaximumGuestHleMemoryBytes)
+        throw std::runtime_error("sceClibMemcpy/Memmove request exceeds the 64 MiB HLE safety limit");
+    if (!user_range(context.memory, destination, size, MemoryAccess::Write) ||
+        !user_range(context.memory, source, size, MemoryAccess::Read)) {
+        throw std::runtime_error("sceClibMemcpy/Memmove range is not fully User-accessible");
+    }
+
+    std::array<std::uint8_t, 4096U> scratch{};
+    const bool backwards = overlap_safe && destination > source &&
+        static_cast<std::uint64_t>(destination) < static_cast<std::uint64_t>(source) + size;
+    if (backwards) {
+        std::uint32_t remaining = size;
+        while (remaining != 0U) {
+            const std::size_t chunk = std::min<std::size_t>(scratch.size(), remaining);
+            const std::uint32_t offset = remaining - static_cast<std::uint32_t>(chunk);
+            for (std::size_t i = 0U; i < chunk; ++i)
+                scratch[i] = context.memory.read8(source + offset + static_cast<std::uint32_t>(i), MemoryPrivilege::User);
+            for (std::size_t i = 0U; i < chunk; ++i)
+                context.memory.write8(destination + offset + static_cast<std::uint32_t>(i), scratch[i], MemoryPrivilege::User);
+            remaining = offset;
+        }
+    } else {
+        std::uint32_t offset = 0U;
+        while (offset < size) {
+            const std::size_t chunk = std::min<std::size_t>(scratch.size(), size - offset);
+            for (std::size_t i = 0U; i < chunk; ++i)
+                scratch[i] = context.memory.read8(source + offset + static_cast<std::uint32_t>(i), MemoryPrivilege::User);
+            for (std::size_t i = 0U; i < chunk; ++i)
+                context.memory.write8(destination + offset + static_cast<std::uint32_t>(i), scratch[i], MemoryPrivilege::User);
+            offset += static_cast<std::uint32_t>(chunk);
+        }
+    }
+    return static_cast<std::int32_t>(destination);
+}
+
+[[nodiscard]] std::int32_t guest_memset(HleCallContext& context) {
+    const std::uint32_t destination = required_argument(context, 0U);
+    const std::uint32_t value = required_argument(context, 1U) & 0xFFU;
+    const std::uint32_t size = required_argument(context, 2U);
+    if (size == 0U) return static_cast<std::int32_t>(destination);
+    if (size > kMaximumGuestHleMemoryBytes)
+        throw std::runtime_error("sceClibMemset request exceeds the 64 MiB HLE safety limit");
+    if (!user_range(context.memory, destination, size, MemoryAccess::Write))
+        throw std::runtime_error("sceClibMemset destination is not fully User-writable");
+    std::array<std::uint8_t, 4096U> scratch{};
+    scratch.fill(static_cast<std::uint8_t>(value));
+    std::uint32_t offset = 0U;
+    while (offset < size) {
+        const std::size_t chunk = std::min<std::size_t>(scratch.size(), size - offset);
+        for (std::size_t i = 0U; i < chunk; ++i)
+            context.memory.write8(destination + offset + static_cast<std::uint32_t>(i), scratch[i], MemoryPrivilege::User);
+        offset += static_cast<std::uint32_t>(chunk);
+    }
+    return static_cast<std::int32_t>(destination);
+}
+
+[[nodiscard]] std::int32_t guest_memcmp(HleCallContext& context) {
+    const std::uint32_t lhs = required_argument(context, 0U);
+    const std::uint32_t rhs = required_argument(context, 1U);
+    const std::uint32_t size = required_argument(context, 2U);
+    if (size == 0U) return 0;
+    if (size > kMaximumGuestHleMemoryBytes)
+        throw std::runtime_error("sceClibMemcmp request exceeds the 64 MiB HLE safety limit");
+    if (!user_range(context.memory, lhs, size, MemoryAccess::Read) ||
+        !user_range(context.memory, rhs, size, MemoryAccess::Read)) {
+        throw std::runtime_error("sceClibMemcmp range is not fully User-readable");
+    }
+    for (std::uint32_t i = 0U; i < size; ++i) {
+        const auto a = context.memory.read8(lhs + i, MemoryPrivilege::User);
+        const auto b = context.memory.read8(rhs + i, MemoryPrivilege::User);
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return 0;
+}
+
+[[nodiscard]] SceHleRegistry::ContextFunctionHandler handler_for(const SceVerifiedNidEntry& entry) {
+    const std::string name(entry.symbol_name);
+    if (name == "sceKernelGetThreadId") {
+        return [](HleCallContext& context) {
+            context.set_return_i32(static_cast<std::int32_t>(context.thread_id));
+            return static_cast<std::int32_t>(context.thread_id);
+        };
+    }
+    if (name == "sceKernelGetProcessId") {
+        return [](HleCallContext& context) {
+            context.set_return_i32(static_cast<std::int32_t>(context.process_id));
+            return static_cast<std::int32_t>(context.process_id);
+        };
+    }
+    if (name == "sceClibMemcpy" || name == "sceClibMemmove") {
+        const bool move = name == "sceClibMemmove";
+        return [move](HleCallContext& context) { return guest_memcpy(context, move); };
+    }
+    if (name == "sceClibMemset") {
+        return [](HleCallContext& context) { return guest_memset(context); };
+    }
+    if (name == "sceClibMemcmp") {
+        return [](HleCallContext& context) { return guest_memcmp(context); };
+    }
+    return {};
+}
+
 } // namespace
 
 std::span<const SceVerifiedNidEntry> SceSystemModuleProvider::verified_catalog() noexcept {
@@ -74,6 +203,61 @@ const char* sce_system_provider_error_name(SceSystemProviderError error) noexcep
     case SceSystemProviderError::RegistryRejected: return "registry-rejected";
     }
     return "unknown";
+}
+
+
+SceSystemProviderResult SceSystemModuleProvider::install_verified_catalog(
+    const std::string& firmware, SceHleRegistry& registry) {
+    SceSystemProviderResult result;
+    bool firmware_match = false;
+    try {
+        for (const auto& entry : kCatalog) {
+            if (firmware != entry.firmware) {
+                ++result.skipped_catalog_entries;
+                continue;
+            }
+            firmware_match = true;
+            if (entry.symbol_kind != SceVerifiedSymbolKind::Function) {
+                ++result.skipped_catalog_entries;
+                continue;
+            }
+
+            if (registry.find_function_token(entry.library_nid, entry.library_name,
+                                             entry.minimum_library_version, entry.symbol_nid)) {
+                ++result.reused_functions;
+                continue;
+            }
+
+            auto handler = handler_for(entry);
+            if (!handler) {
+                result.error = SceSystemProviderError::RegistryRejected;
+                result.message = std::string("No audited HLE implementation for catalog symbol ") + entry.symbol_name;
+                return result;
+            }
+            const auto registration = registry.register_context_function(
+                entry.library_nid, entry.library_name, entry.minimum_library_version,
+                entry.symbol_nid, std::move(handler));
+            if (!registration) {
+                result.error = SceSystemProviderError::RegistryRejected;
+                result.message = std::string(entry.symbol_name) + ": " + registration.message;
+                return result;
+            }
+            ++result.registered_functions;
+        }
+    } catch (const std::bad_alloc&) {
+        result.error = SceSystemProviderError::RegistryRejected;
+        result.message = "Host allocation failed while installing verified HLE catalogue";
+        return result;
+    } catch (const std::exception& error) {
+        result.error = SceSystemProviderError::RegistryRejected;
+        result.message = error.what();
+        return result;
+    }
+    if (!firmware_match) {
+        result.error = SceSystemProviderError::UnsupportedFirmware;
+        result.message = "No verified HLE catalogue exists for firmware " + firmware;
+    }
+    return result;
 }
 
 SceSystemProviderResult SceSystemModuleProvider::install_verified_handlers(
@@ -153,11 +337,8 @@ SceSystemProviderResult SceSystemModuleProvider::install_verified_handlers(
         }
 
         if (selected_symbol == nullptr || selected_symbol->address == 0U) {
-            result.error = entry.symbol_kind == SceVerifiedSymbolKind::Function
-                ? SceSystemProviderError::MissingFunctionExport
-                : SceSystemProviderError::MissingVariableExport;
-            result.message = "Catalogued symbol is absent from the loaded firmware export table";
-            return result;
+            ++result.skipped_catalog_entries;
+            continue;
         }
 
         if (entry.symbol_kind == SceVerifiedSymbolKind::Function) {
@@ -172,12 +353,20 @@ SceSystemProviderResult SceSystemModuleProvider::install_verified_handlers(
                 return result;
             }
 
+            if (registry.find_function_token(entry.library_nid, entry.library_name,
+                                             entry.minimum_library_version, entry.symbol_nid)) {
+                ++result.reused_functions;
+                continue;
+            }
+            auto handler = handler_for(entry);
+            if (!handler) {
+                result.error = SceSystemProviderError::RegistryRejected;
+                result.message = std::string("No audited HLE implementation for catalog symbol ") + entry.symbol_name;
+                return result;
+            }
             const auto registration = registry.register_context_function(
                 entry.library_nid, entry.library_name, selected_library->version,
-                entry.symbol_nid,
-                [](HleCallContext& context) -> std::int32_t {
-                    return static_cast<std::int32_t>(context.thread_id);
-                });
+                entry.symbol_nid, std::move(handler));
             if (!registration) {
                 result.error = SceSystemProviderError::RegistryRejected;
                 result.message = registration.message;

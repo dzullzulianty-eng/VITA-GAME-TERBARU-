@@ -22,7 +22,7 @@ enum class BootError : std::uint8_t {
  None, InvalidState, InvalidConfiguration, DiscoveryFailure, MetadataFailure,
  ExecutableReadFailure, LoaderFailure, UnsupportedEncryptedContent,
  ProcessCreationFailure, AddressSpacePreparationFailure, ModuleMetadataFailure,
- DependencyMissing, ImportPatchFailure, MainThreadCreationFailure,
+ DependencyMissing, ImportPatchFailure, HleServiceInstallFailure, MainThreadCreationFailure,
  ModuleInitializationFailure, GuestExecutionFailure, InstructionBudgetExceeded,
  RollbackFailure
 };
@@ -52,8 +52,10 @@ struct GameBootConfig {
  std::uint32_t main_stack_size{0x10000U};
  std::uint8_t main_thread_priority{64U};
  std::size_t guest_instruction_budget{1000000U};
- // Caller-owned providers must already be loaded and mapped in the same VM.
- // No automatic firmware module bootstrap is claimed by this pipeline.
+ std::string firmware_version{"3.60"};
+ // A small verified firmware HLE catalog is installed automatically for the selected version.
+ // Caller-owned module providers must already be loaded and mapped in the same VM;
+ // full firmware-module discovery/bootstrap is not implemented.
  std::vector<SceModuleImage> preloaded_module_providers{};
 };
 

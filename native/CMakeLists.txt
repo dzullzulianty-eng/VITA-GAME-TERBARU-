@@ -17,6 +17,7 @@ add_library(vitabru_armv7 STATIC
     src/armv7/thumb.cpp
     src/gxm/runtime.cpp
     src/gxm/gles3_backend.cpp
+    src/gxm/vulkan_backend.cpp
 )
 
 # The VFP interpreter temporarily changes the host rounding mode to honor FPSCR.RMode.
@@ -33,7 +34,10 @@ target_link_libraries(vitabru_armv7 PUBLIC ZLIB::ZLIB)
 
 if(ANDROID)
     target_sources(vitabru_armv7 PRIVATE src/gxm/gles3_backend_android.cpp)
-    target_link_libraries(vitabru_armv7 PUBLIC GLESv3)
+    target_link_libraries(vitabru_armv7 PUBLIC GLESv3 vulkan)
+else()
+    find_package(Vulkan REQUIRED)
+    target_link_libraries(vitabru_armv7 PUBLIC Vulkan::Vulkan)
 endif()
 
 target_include_directories(vitabru_armv7
@@ -127,6 +131,16 @@ if(VITABRU_BUILD_TESTS AND NOT ANDROID)
         target_compile_options(vitabru_gles3_backend_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME vitabru_gles3_backend_tests COMMAND vitabru_gles3_backend_tests)
+
+    add_executable(vitabru_vulkan_backend_tests tests/vulkan_backend_tests.cpp)
+    target_link_libraries(vitabru_vulkan_backend_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_vulkan_backend_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vitabru_vulkan_backend_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(vitabru_vulkan_backend_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME vitabru_vulkan_backend_tests COMMAND vitabru_vulkan_backend_tests)
 
     add_executable(vitabru_gxm_tests tests/gxm_runtime_tests.cpp)
     target_link_libraries(vitabru_gxm_tests PRIVATE VitaBru::Armv7)
