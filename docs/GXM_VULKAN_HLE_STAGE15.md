@@ -54,7 +54,7 @@ Module/library identity and NID records are sourced from the matching firmware 3
 - https://github.com/vitasdk/vita-headers/blob/master/db/360/SceLibKernel.yml
 - https://github.com/vitasdk/vita-headers/blob/master/db/360/SceKernelThreadMgr.yml
 
-The copy/set/compare handlers validate the entire guest User-accessible range before touching memory, reject 32-bit address wrap, use bounded 4 KiB scratch storage, and do not allocate a buffer proportional to guest request size. Zero-length operations perform no memory access. The repeat-install path reuses an existing matching library/version/NID registration rather than generating duplicate SVC tokens.
+The copy/set/compare handlers validate the entire guest User-accessible range before touching memory, reject 32-bit address wrap, use bounded 4 KiB scratch storage, reject any one memory operation larger than 64 MiB, and do not allocate a buffer proportional to guest request size. Zero-length operations perform no memory access. The repeat-install path reuses an existing matching library/version/NID registration rather than generating duplicate SVC tokens.
 
 The older loaded-module export-validation path remains available. It still verifies module identity, importable library flags, compatible versions, actual export tables and User memory permissions before registering module-specific exports. It now uses the same symbol-specific audited handler instead of returning the thread ID for every function.
 
