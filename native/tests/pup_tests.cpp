@@ -336,18 +336,18 @@ void test_rejects_incomplete_or_duplicate_multipart_sequence() {
     CHECK(std::filesystem::exists(destination / "old.marker"));
 }
 
-void test_rejects_declared_fragment_size_mismatch() {
+void test_rejects_final_decompressed_size_mismatch() {
     TempDirectory temp;
-    const auto pup = temp.path / "bad-fragment-size.pup";
+    const auto pup = temp.path / "bad-final-size.pup";
     auto bytes = make_pup({0x17U});
     const std::size_t spkg = 0x80U + 0x20U + 0x1000U;
-    put64(bytes, spkg + 32U, 0x0FFFU);
+    put64(bytes, spkg + 24U, 0x1001U);
     write_bytes(pup, bytes);
 
     FakeDecoder decoder;
     const auto result = PupFirmwareInstaller{}.install(pup, temp.path / "images", decoder);
     CHECK(!result);
-    CHECK(result.error == PupError::SpkgDecryptedSizeMismatch);
+    CHECK(result.error == PupError::SpkgFinalSizeMismatch);
 }
 
 void test_installs_validated_main_images_transactionally() {
@@ -433,7 +433,7 @@ int main() {
         {"safe PUP replacement", test_reimport_replaces_only_matching_category},
         {"multipart image segments follow declared SPKG part index", test_installs_multipart_partitions_in_declared_index_order},
         {"duplicate/incomplete multipart sequence rejection", test_rejects_incomplete_or_duplicate_multipart_sequence},
-        {"SPKG decrypted-size reconciliation", test_rejects_declared_fragment_size_mismatch},
+        {"SPKG final decompressed-size reconciliation", test_rejects_final_decompressed_size_mismatch},
         {"main partition image install", test_installs_validated_main_images_transactionally},
         {"pd0 exFAT and sa0 FAT install", test_installs_preinstalled_exfat_and_font_fat_images},
         {"decoder/image rollback safety", test_decoder_or_image_failure_keeps_previous_install_untouched},

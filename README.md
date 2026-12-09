@@ -224,7 +224,7 @@ The Stage 8B pipeline currently targets a finite homebrew smoke test rather than
 - Re-reads and compares every field in the full 0x80-byte SPKG header when decoding, rejecting a stale or changed SPKG header as well as a changed SCE header.
 - Validates the SPKG package-data window and requires every decrypted metadata segment to remain inside it rather than anywhere in the containing PUP entry.
 - Groups filesystem partitions and verifies multipart count, common version/final size, contiguous zero-based part indexes, and overflow-safe decrypted-size totals before staging.
-- Sorts multipart fragments by their declared SPKG part index, verifies each fragment against decrypted_size, and verifies the assembled image size against final_size before installation.
+- Sorts multipart fragments by their declared SPKG part index and verifies the fully assembled/decompressed image size against final_size before installation. It keeps decrypted_size distinct from final_size because they describe different processing stages.
 - Strengthens import/source verification by comparing all SCE and SPKG fields rather than only a small subset.
 - Adds SceMetadataKeyTableProvider, a fail-closed in-memory adapter for user-authorized key material with exact SCE type/revision/version matching, overlapping-record rejection and secret-buffer clearing on destruction.
 - Adds synthetic tests for multipart ordering and failures, live SPKG-header comparison, package-data bounds and metadata key-table rules.

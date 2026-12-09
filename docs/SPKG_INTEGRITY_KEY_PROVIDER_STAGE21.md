@@ -14,9 +14,9 @@ The inspector validates that the SPKG package-data window starts after the SCE h
 
 Filesystem partition parts are grouped by partition type and checked before staging output. The installer requires consistent update version, final size and part count; indexes must form the exact sequence from zero with no duplicates or gaps. A zero part count is treated as legacy single-part metadata only when there is exactly one part with index zero.
 
-The parts are decoded in declared SPKG part-index order, not in PUP table order. Each decoded fragment must exactly match its declared decrypted_size, and the sum of fragment sizes must equal final_size and remain within the configured partition limit. Any mismatch aborts staging and preserves the previous installed image directory.
+The parts are decoded in declared SPKG part-index order, not in PUP table order. The sum of decoded/decompressed fragments must equal final_size and remain within the configured partition limit. The installer deliberately does not compare an emitted decompressed fragment with decrypted_size: the reverse-engineered format notes distinguish final (decompressed) size from decrypted size, so those fields represent different processing stages. Any final-size mismatch aborts staging and preserves the previous installed image directory.
 
-The size reconciliation is an explicit implementation contract based on the SPKG fields as parsed by the current package format. It is covered by synthetic multipart fixtures; it has not yet been validated against a set of retail multipart firmware PUPs.
+The multipart index/order checks are covered by synthetic fixtures. The final decompressed-size contract is not yet validated against a set of retail multipart firmware PUPs.
 
 ## Authorized in-memory metadata key table
 
@@ -33,5 +33,7 @@ Full SCE/SPKG signature authentication is also not implemented. AES decryption a
 ## Tests
 
 New tests cover in-memory key-table exact matching, inclusive version boundaries, missing revisions/versions, overlapping and invalid key ranges, stale SPKG header rejection, package-data segment bounds, multipart index ordering, duplicate/gap rejection, and decrypted-size/final-size reconciliation. The existing parser, crypto known-answer, DEFLATE, PUP transaction and sanitizer suites remain part of CI.
+
+Format note: the [Vita Developer Wiki PUP format page](https://www.psdevwiki.com/vita/PUP) describes final_size as the final decompressed size and lists decrypted_size as a separate field. This implementation keeps those fields distinct and does not infer that their values must be equal.
 
 Synthetic fixtures verify the stated contracts only. They do not prove retail PUP decryption, full firmware installation, bootability or commercial game compatibility.

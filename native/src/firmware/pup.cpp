@@ -119,7 +119,7 @@ constexpr std::uint64_t kBootSectorSize = 512U;
     case PupError::TransactionFailure: return "Could not atomically install firmware images";
     case PupError::RollbackFailure: return "Installation failed and the previous destination could not be restored";
     case PupError::SpkgPartSequenceInvalid: return "SPKG multipart sequence is incomplete, duplicated or inconsistent";
-    case PupError::SpkgDecryptedSizeMismatch: return "SPKG decrypted fragment sizes do not match the declared final size";
+    case PupError::SpkgFinalSizeMismatch: return "Assembled decompressed SPKG image size does not match final_size";
     }
     return "Unknown PUP error";
 }
@@ -319,7 +319,7 @@ const char* pup_error_name(PupError error) noexcept {
     case PupError::TransactionFailure: return "transaction-failure";
     case PupError::RollbackFailure: return "rollback-failure";
     case PupError::SpkgPartSequenceInvalid: return "spkg-part-sequence-invalid";
-    case PupError::SpkgDecryptedSizeMismatch: return "spkg-decrypted-size-mismatch";
+    case PupError::SpkgFinalSizeMismatch: return "spkg-final-size-mismatch";
     }
     return "unknown";
 }
@@ -699,34 +699,23 @@ FirmwareInstallResult PupFirmwareInstaller::install(
                 return lhs->table_index < rhs->table_index;
             });
 
-        std::uint64_t total_decrypted_size = 0U;
         for (std::size_t index = 0U; index < parts.size(); ++index) {
             const PupPartition& part = *parts[index];
             if (part.spkg.part_count != parts.front()->spkg.part_count ||
                 part.spkg.final_size != declared_final_size ||
                 part.spkg.update_version != update_version ||
-                part.spkg.part_index != static_cast<std::uint64_t>(index)) {
+                part.spkg.part_index != static_cast<std::uint64_t>(index) ||
+                part.spkg.decrypted_size == 0U) {
                 result.error = PupError::SpkgPartSequenceInvalid;
                 result.message = failure_message(result.error);
                 return result;
             }
-            if (part.spkg.decrypted_size == 0U ||
-                part.spkg.decrypted_size >
-                    std::numeric_limits<std::uint64_t>::max() - total_decrypted_size) {
-                result.error = PupError::SpkgDecryptedSizeMismatch;
-                result.message = failure_message(result.error);
-                return result;
-            }
-            total_decrypted_size += part.spkg.decrypted_size;
         }
 
+        // final_size is the assembled, decompressed component size. Do not
+        // compare it with decrypted_size: those describe different stages.
         if (declared_final_size > config_.maximum_partition_size) {
             result.error = PupError::PartitionImageTooLarge;
-            result.message = failure_message(result.error);
-            return result;
-        }
-        if (total_decrypted_size != declared_final_size) {
-            result.error = PupError::SpkgDecryptedSizeMismatch;
             result.message = failure_message(result.error);
             return result;
         }
@@ -818,13 +807,6 @@ FirmwareInstallResult PupFirmwareInstaller::install(
             result.message = failure_message(result.error) + ": partition write failed";
             return result;
         }
-        if (fragment_size != partition.spkg.decrypted_size) {
-            std::filesystem::remove_all(stage_directory, ec);
-            result.error = PupError::SpkgDecryptedSizeMismatch;
-            result.message = failure_message(result.error) + ": " + partition.name +
-                " part " + std::to_string(partition.spkg.part_index);
-            return result;
-        }
         accumulated_sizes[partition.type_id] = current_size + fragment_size;
         staged_images[partition.type_id] = image_path;
     }
@@ -832,7 +814,7 @@ FirmwareInstallResult PupFirmwareInstaller::install(
     for (const auto& [type_id, expected_size] : expected_final_sizes) {
         if (accumulated_sizes[type_id] != expected_size) {
             std::filesystem::remove_all(stage_directory, ec);
-            result.error = PupError::SpkgDecryptedSizeMismatch;
+            result.error = PupError::SpkgFinalSizeMismatch;
             result.message = failure_message(result.error) + ": " + partition_name(type_id);
             return result;
         }

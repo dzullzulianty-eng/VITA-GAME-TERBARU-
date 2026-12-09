@@ -41,7 +41,7 @@ enum class PupError : std::uint8_t {
     TransactionFailure,
     RollbackFailure,
     SpkgPartSequenceInvalid,
-    SpkgDecryptedSizeMismatch
+    SpkgFinalSizeMismatch
 };
 
 struct SpkgHeaderInfo {
