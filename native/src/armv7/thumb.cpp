@@ -67,8 +67,9 @@ StepStatus Armv7Cpu::execute_thumb32(std::uint16_t first_half, std::uint16_t sec
         immediate_class == 0xF200U || immediate_class == 0xF2A0U) {
         const unsigned rd = (second_half >> 8U) & 0xFU;
         if ((second_half & 0x8000U) != 0U || rd == 15U) return undefined();
+        const bool wide_move = immediate_class == 0xF240U || immediate_class == 0xF2C0U;
         const std::uint32_t immediate =
-            ((static_cast<std::uint32_t>(first_half & 0x000FU)) << 12U) |
+            (wide_move ? ((static_cast<std::uint32_t>(first_half & 0x000FU)) << 12U) : 0U) |
             (((static_cast<std::uint32_t>(first_half) >> 10U) & 1U) << 11U) |
             (((static_cast<std::uint32_t>(second_half) >> 12U) & 0x7U) << 8U) |
             (second_half & 0x00FFU);
