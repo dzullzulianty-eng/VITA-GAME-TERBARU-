@@ -412,7 +412,7 @@ StepStatus Armv7Cpu::execute_vfp(std::uint32_t opcode, std::uint32_t current_add
     }
 
     // VCVT between single and double precision.
-    if (unary_vm == 0x0EB70AC0U) { // VCVT.F64.F32
+    if (unary_vm == 0x0EB70AC0U && (opcode & (1U << 8U)) == 0U) { // VCVT.F64.F32
         const unsigned dd = double_destination(opcode);
         const unsigned sm = single_source_m(opcode);
         if (dd >= 16U || sm >= 32U) return undefined();
