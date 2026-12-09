@@ -1,5 +1,6 @@
 add_library(vitabru_armv7 STATIC
     src/firmware/pup.cpp
+    src/firmware/sce_metadata.cpp
     src/armv7/memory.cpp
     src/armv7/virtual_memory.cpp
     src/armv7/elf_loader.cpp
@@ -31,6 +32,17 @@ add_library(VitaBru::Armv7 ALIAS vitabru_armv7)
 
 find_package(ZLIB REQUIRED)
 target_link_libraries(vitabru_armv7 PUBLIC ZLIB::ZLIB)
+
+# OpenSSL is optional for non-Android builds and is supplied by the Android
+# application/toolchain when retail SCE metadata decryption is enabled.
+find_package(OpenSSL QUIET COMPONENTS Crypto)
+if(OpenSSL_FOUND)
+    target_sources(vitabru_armv7 PRIVATE src/firmware/sce_crypto_openssl.cpp)
+    target_link_libraries(vitabru_armv7 PUBLIC OpenSSL::Crypto)
+    target_compile_definitions(vitabru_armv7 PUBLIC VITABRU_HAS_OPENSSL=1)
+else()
+    target_compile_definitions(vitabru_armv7 PUBLIC VITABRU_HAS_OPENSSL=0)
+endif()
 
 target_include_directories(vitabru_armv7
     PUBLIC
@@ -163,6 +175,17 @@ if(VITABRU_BUILD_TESTS AND NOT ANDROID)
         target_compile_options(vitabru_pup_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME vitabru_pup_tests COMMAND vitabru_pup_tests)
+
+
+    add_executable(vitabru_sce_metadata_tests tests/sce_metadata_tests.cpp)
+    target_link_libraries(vitabru_sce_metadata_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_sce_metadata_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vitabru_sce_metadata_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(vitabru_sce_metadata_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME vitabru_sce_metadata_tests COMMAND vitabru_sce_metadata_tests)
 
     add_executable(vitabru_game_boot_tests tests/game_boot_tests.cpp)
     target_link_libraries(vitabru_game_boot_tests PRIVATE VitaBru::Armv7)

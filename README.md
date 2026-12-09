@@ -202,3 +202,18 @@ The Stage 8B pipeline currently targets a finite homebrew smoke test rather than
 - Adds tests for SCE/SPKG structure, three firmware categories, image assembly, malformed metadata, output size limits and failure preservation.
 
 **Important:** Installer orchestration and FAT/exFAT image validation are tested with a synthetic decoder. A production ISceSpkgDecoder remains necessary for retail firmware: it must implement supported SCE metadata/key-table parsing, AES-CBC/AES-CTR, integrity validation and DEFLATE handling using an authorized key provider. This stage does not claim encrypted retail PUPs are decrypted or usable as live firmware.
+
+
+
+## Stage 20 — SCE metadata parser and crypto backend
+
+- Adds bounded parsing for the decrypted SCE metadata structures: 64-byte MetadataInfo handling, 32-byte MetadataHeader, 48-byte MetadataSection records, 16-byte key-vault entries and optional headers.
+- Validates section/key counts, arithmetic and ranges, segment indexes, hash/encryption/compression identifiers and key/IV indexes before the decoder accesses any segment.
+- Resolves metadata AES-256 key material through an injected ISceMetadataKeyProvider keyed by SCE type, key revision and package firmware version. No firmware key is embedded in this repository.
+- Decrypts MetadataInfo with AES-256-CBC and the metadata body with AES-128-CBC (both no-padding), checks MetadataInfo zero-padding, then handles AES-128-CTR segment payloads.
+- Adds bounded streaming DEFLATE extraction. Compressed intermediate data is staged to a temporary file; large decoded segments are not accumulated in memory.
+- Adds an optional OpenSSL crypto adapter. Host builds use it when OpenSSL Crypto is found; Android builds must explicitly supply an OpenSSL-compatible Crypto library to enable it. The core still builds with a custom injected crypto backend when OpenSSL is absent.
+- Explicitly rejects HMAC-protected sections pending a fully verified digest layout/validation implementation, instead of silently accepting data without integrity verification.
+- Adds metadata parser, key-provider, segment decoder, DEFLATE and OpenSSL AES known-answer tests.
+
+**Important:** The parser and crypto/segment pipeline are implemented, but no Sony firmware keys are distributed. A user-provided/authorized key provider is still required for retail firmware. HMAC-protected sections, full signature authentication, all firmware key revisions, complete SPKG multipart semantics, filesystem extraction and firmware module registration remain future stages.
