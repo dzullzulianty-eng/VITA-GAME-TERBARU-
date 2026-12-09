@@ -11,9 +11,17 @@ add_library(vitabru_armv7 STATIC
     src/armv7/kernel_runtime.cpp
     src/armv7/cpu.cpp
     src/armv7/arm.cpp
+    src/armv7/vfp.cpp
     src/armv7/thumb.cpp
     src/gxm/runtime.cpp
 )
+
+# The VFP interpreter temporarily changes the host rounding mode to honor FPSCR.RMode.
+if(MSVC)
+    set_source_files_properties(src/armv7/vfp.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+else()
+    set_source_files_properties(src/armv7/vfp.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math")
+endif()
 
 add_library(VitaBru::Armv7 ALIAS vitabru_armv7)
 

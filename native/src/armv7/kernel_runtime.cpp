@@ -157,6 +157,7 @@ KernelThreadResult KernelThreadManager::create(std::uint32_t pid,std::string nam
  if(!next_id_)return {KernelRuntimeError::Overflow,"Thread ID space exhausted",0};
  try{
   auto cpu=std::make_unique<Armv7Cpu>(memory_);cpu->reset(start,thumb_entry);
+  cpu->set_fpexc_enabled(true);
   cpu->set_cpsr_value((cpu->cpsr_value()&~cpsr::ModeMask)|mode_bits(CpuMode::User));
   cpu->set_register(13U,stack_top);cpu->set_register(14U,0U);
   const auto id=next_id_++;ThreadRecord r;r.info={id,pid,std::move(name),priority,KernelThreadState::Ready,entry,stack,stack_size,0,CpuException::None};r.cpu=std::move(cpu);
@@ -254,7 +255,8 @@ KernelGuestRunResult KernelThreadManager::invoke_guest_entry(std::uint32_t tid,s
   out.error=KernelRuntimeError::PermissionFailure;out.message="Entry is not executable or invocation stack is not User-writable";return out;
  }
  try{
-  Armv7Cpu cpu(memory_);cpu.reset(address,thumb);cpu.set_cpsr_value((cpu.cpsr_value()&~cpsr::ModeMask)|mode_bits(CpuMode::User));
+  Armv7Cpu cpu(memory_);cpu.reset(address,thumb);cpu.set_fpexc_enabled(true);
+  cpu.set_cpsr_value((cpu.cpsr_value()&~cpsr::ModeMask)|mode_bits(CpuMode::User));
   cpu.set_register(0U,arg0);cpu.set_register(1U,arg1);cpu.set_register(13U,sp);cpu.set_register(14U,sentinel);
   for(std::size_t i=0;i<budget;++i){
    if(cpu.pc()==sentinel){out.returned=true;out.return_value=cpu.register_value(0U);out.instructions_executed=i;return out;}

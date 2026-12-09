@@ -32,6 +32,16 @@ public:
     void set_halted(bool halted) noexcept { halted_ = halted; }
     [[nodiscard]] std::uint64_t instruction_count() const noexcept { return instruction_count_; }
 
+    // VFPv3-D16 register view: S0-S31 alias the two 32-bit halves of D0-D15.
+    [[nodiscard]] std::uint32_t vfp_single_register(unsigned index) const;
+    [[nodiscard]] std::uint64_t vfp_double_register(unsigned index) const;
+    void set_vfp_single_register(unsigned index, std::uint32_t value);
+    void set_vfp_double_register(unsigned index, std::uint64_t value);
+    [[nodiscard]] std::uint32_t fpscr_value() const noexcept { return fpscr_; }
+    [[nodiscard]] std::uint32_t fpexc_value() const noexcept { return fpexc_; }
+    // Privileged kernel setup hook, used before a guest thread enters User mode.
+    void set_fpexc_enabled(bool enabled);
+
     void request_irq() noexcept { irq_pending_.store(true, std::memory_order_release); }
     void request_fiq() noexcept { fiq_pending_.store(true, std::memory_order_release); }
     void clear_pending_interrupts() noexcept;
@@ -68,6 +78,7 @@ private:
     void advance_it_state() noexcept;
 
     [[nodiscard]] StepStatus execute_arm(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
+    [[nodiscard]] StepStatus execute_vfp(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
     [[nodiscard]] StepStatus execute_thumb(std::uint16_t opcode, std::uint32_t current_address, StepResult& result);
     [[nodiscard]] StepStatus execute_thumb32(std::uint16_t first_half, std::uint16_t second_half,
                                                       std::uint32_t current_address, StepResult& result);
@@ -93,6 +104,11 @@ private:
     std::array<std::uint32_t, 2> abort_sp_lr_{};
     std::array<std::uint32_t, 2> undefined_sp_lr_{};
     std::array<std::uint32_t, 5> spsr_{};
+
+    // The extension state belongs to this CPU object, hence to one guest thread.
+    std::array<std::uint32_t, 32> vfp_s_registers_{};
+    std::uint32_t fpscr_{0U};
+    std::uint32_t fpexc_{0U};
 
     std::atomic_bool irq_pending_{false};
     std::atomic_bool fiq_pending_{false};

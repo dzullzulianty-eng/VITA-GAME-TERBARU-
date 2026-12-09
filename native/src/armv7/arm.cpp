@@ -42,6 +42,10 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
     if (unconditional_space || !condition_passed(condition, cpsr_))
         return unconditional_space ? undefined() : StepStatus::ConditionFailed;
 
+    const std::uint32_t coprocessor_class = opcode & 0x0F000E00U;
+    if (coprocessor_class == 0x0E000A00U || coprocessor_class == 0x0D000A00U)
+        return execute_vfp(opcode, current_address, result);
+
     if ((opcode & 0x0FFFFFF0U) == 0x012FFF10U || (opcode & 0x0FFFFFF0U) == 0x012FFF30U) {
         const bool link = (opcode & 0x20U) != 0U; const unsigned rm = opcode & 0xFU;
         if (rm == 15U) return undefined();

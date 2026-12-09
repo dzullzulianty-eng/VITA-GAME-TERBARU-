@@ -147,6 +147,37 @@ void test_thread_manager_executes_user_svc_and_dispatches_hle(){
  CHECK(threads.find(thread.thread_id)->instruction_count==1U);
 }
 
+void test_thread_vfp_register_state_isolated_across_scheduler_interleaving(){
+ GuestFixture guest;SceHleRegistry hle;
+ guest.put32(GuestFixture::va+0x100U,0xEE000A10U); // VMOV s0,r0
+ guest.put32(GuestFixture::va+0x104U,0xED810A00U); // VSTR s0,[r1]
+ KernelThreadManager threads(guest.vm,hle);
+ const auto first=threads.create(21U,"vfp-first",GuestFixture::va+0x100U,
+                                 GuestFixture::va+0x3000U,0x1000U,32U);
+ const auto second=threads.create(21U,"vfp-second",GuestFixture::va+0x100U,
+                                  GuestFixture::va+0x3000U,0x1000U,32U);
+ CHECK(first&&second);
+ constexpr std::uint32_t first_value=0x3F800001U;
+ constexpr std::uint32_t second_value=0x40000002U;
+ CHECK(threads.set_guest_register(first.thread_id,0U,first_value));
+ CHECK(threads.set_guest_register(first.thread_id,1U,GuestFixture::va+0x500U));
+ CHECK(threads.set_guest_register(second.thread_id,0U,second_value));
+ CHECK(threads.set_guest_register(second.thread_id,1U,GuestFixture::va+0x504U));
+ CHECK(threads.step(first.thread_id).error==KernelRuntimeError::None);
+ CHECK(threads.step(second.thread_id).error==KernelRuntimeError::None);
+ CHECK(threads.step(first.thread_id).error==KernelRuntimeError::None);
+ CHECK(threads.step(second.thread_id).error==KernelRuntimeError::None);
+ auto read_guest_word=[&](std::uint32_t address){
+  const std::uint32_t physical=GuestFixture::pa+(address-GuestFixture::va);
+  return static_cast<std::uint32_t>(guest.physical.read8(physical)) |
+         (static_cast<std::uint32_t>(guest.physical.read8(physical+1U))<<8U) |
+         (static_cast<std::uint32_t>(guest.physical.read8(physical+2U))<<16U) |
+         (static_cast<std::uint32_t>(guest.physical.read8(physical+3U))<<24U);
+ };
+ CHECK(read_guest_word(GuestFixture::va+0x500U)==first_value);
+ CHECK(read_guest_word(GuestFixture::va+0x504U)==second_value);
+}
+
 void test_thread_manager_marks_unhandled_svc_as_faulted(){
  GuestFixture guest;SceHleRegistry hle;guest.put32(GuestFixture::va+0x100U,0xEF000099U);
  KernelThreadManager threads(guest.vm,hle);
@@ -245,6 +276,7 @@ int main(){
   {"process lifecycle",test_process_table_lifecycle},
   {"mutex semaphore event flags",test_mutex_semaphore_and_event_flag_state_machines},
   {"user SVC HLE thread",test_thread_manager_executes_user_svc_and_dispatches_hle},
+  {"per-thread VFP state through scheduler interleaving",test_thread_vfp_register_state_isolated_across_scheduler_interleaving},
   {"unhandled SVC thread fault",test_thread_manager_marks_unhandled_svc_as_faulted},
   {"thread stack full-range validation",test_thread_creation_rejects_stack_with_unmapped_middle_page},
   {"ARM thread entry alignment",test_thread_creation_rejects_unaligned_arm_entry},
