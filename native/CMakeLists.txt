@@ -11,6 +11,8 @@ add_library(vitabru_armv7 STATIC
     src/armv7/kernel_runtime.cpp
     src/armv7/cpu.cpp
     src/armv7/arm.cpp
+    src/armv7/armv7_extended.cpp
+    src/armv7/thumb2.cpp
     src/armv7/vfp.cpp
     src/armv7/neon.cpp
     src/armv7/thumb.cpp
@@ -54,6 +56,16 @@ if(VITABRU_BUILD_TESTS AND NOT ANDROID)
         target_compile_options(vitabru_armv7_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME vitabru_armv7_tests COMMAND vitabru_armv7_tests)
+
+    add_executable(vitabru_armv7_extended_tests tests/armv7_extended_tests.cpp)
+    target_link_libraries(vitabru_armv7_extended_tests PRIVATE VitaBru::Armv7)
+    target_compile_features(vitabru_armv7_extended_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vitabru_armv7_extended_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(vitabru_armv7_extended_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME vitabru_armv7_extended_tests COMMAND vitabru_armv7_extended_tests)
 
     add_executable(vitabru_neon_tests tests/neon_tests.cpp)
     target_link_libraries(vitabru_neon_tests PRIVATE VitaBru::Armv7)

@@ -48,6 +48,11 @@ StepStatus Armv7Cpu::execute_arm(std::uint32_t opcode, std::uint32_t current_add
     if (!condition_passed(condition, cpsr_))
         return StepStatus::ConditionFailed;
 
+    // Keep the existing VFP/NEON and core decoder intact; the extension decoder
+    // handles only the additional A32 instruction families it recognizes.
+    if (const auto extended = execute_arm_extended(opcode, current_address, result);
+        extended.has_value()) return *extended;
+
     const std::uint32_t coprocessor_class = opcode & 0x0F000E00U;
     if (coprocessor_class == 0x0E000A00U || coprocessor_class == 0x0D000A00U)
         return execute_vfp(opcode, current_address, result);

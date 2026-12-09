@@ -84,6 +84,9 @@ private:
     void advance_it_state() noexcept;
 
     [[nodiscard]] StepStatus execute_arm(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
+    [[nodiscard]] std::optional<StepStatus> execute_arm_extended(std::uint32_t opcode,
+                                                                  std::uint32_t current_address,
+                                                                  StepResult& result);
     [[nodiscard]] StepStatus execute_vfp(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
     [[nodiscard]] StepStatus execute_neon(std::uint32_t opcode, std::uint32_t current_address, StepResult& result);
     [[nodiscard]] StepStatus execute_thumb(std::uint16_t opcode, std::uint32_t current_address, StepResult& result);
