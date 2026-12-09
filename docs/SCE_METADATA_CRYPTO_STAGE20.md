@@ -47,3 +47,8 @@ Metadata allocation is capped by SceSpkgDecodeLimits::maximum_metadata_size. Seg
 The native tests cover metadata table/key-vault bounds, invalid section ranges and key indexes, unsupported algorithms, key-provider failures, malformed MetadataInfo padding, AES-CTR segment flow, DEFLATE, changed SCE headers and AES known-answer vectors when OpenSSL is available.
 
 Remaining work includes HMAC verification, SCE/SPKG signature authentication, a production authorized key provider for supported firmware revisions, multipart package final-size reconciliation, full FAT/exFAT extraction and verified firmware module/HLE registration. Synthetic decoder tests and NIST AES vectors do not prove retail firmware compatibility.
+
+
+## Stage 21 follow-up
+
+Stage 21 adds live SPKG-header revalidation, data-window bounds, strict multipart sequence/order and declared-size reconciliation, plus a fail-closed in-memory metadata key-table adapter. See [SPKG_INTEGRITY_KEY_PROVIDER_STAGE21.md](SPKG_INTEGRITY_KEY_PROVIDER_STAGE21.md). HMAC digest verification and full SCE/SPKG signatures remain intentionally unsupported until their byte-level validation rules are verified.

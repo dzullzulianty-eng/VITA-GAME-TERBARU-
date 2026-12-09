@@ -39,7 +39,9 @@ enum class PupError : std::uint8_t {
     PartitionImageInvalid,
     PartitionImageTooLarge,
     TransactionFailure,
-    RollbackFailure
+    RollbackFailure,
+    SpkgPartSequenceInvalid,
+    SpkgDecryptedSizeMismatch
 };
 
 struct SpkgHeaderInfo {

@@ -236,6 +236,85 @@ public:
     }
 };
 
+void test_key_table_provider_matches_exact_context_and_inclusive_bounds() {
+    SceMetadataKeyRecord record{};
+    record.sce_type = 3U;
+    record.key_revision = 2U;
+    record.minimum_system_version = 0x10000U;
+    record.maximum_system_version = 0x20000U;
+    record.material.aes256_key.fill(0x31U);
+    record.material.aes256_iv.fill(0x42U);
+    SceMetadataKeyTableProvider provider({record});
+
+    SceMetadataKeyContext context{};
+    context.sce_type = 3U;
+    context.key_revision = 2U;
+    context.system_version = 0x10000U;
+    SceMetadataKeyMaterial material{};
+    std::string error;
+    CHECK(provider.resolve_metadata_key(context, material, error));
+    CHECK(material.aes256_key[0] == 0x31U);
+    CHECK(material.aes256_iv[0] == 0x42U);
+
+    context.system_version = 0x20000U;
+    CHECK(provider.resolve_metadata_key(context, material, error));
+}
+
+void test_key_table_provider_rejects_revision_and_version_mismatches() {
+    SceMetadataKeyRecord record{};
+    record.sce_type = 3U;
+    record.key_revision = 1U;
+    record.minimum_system_version = 0x10000U;
+    record.maximum_system_version = 0x20000U;
+    record.material.aes256_key.fill(0x11U);
+    SceMetadataKeyTableProvider provider({record});
+
+    SceMetadataKeyContext context{};
+    context.sce_type = 3U;
+    context.key_revision = 2U;
+    context.system_version = 0x18000U;
+    SceMetadataKeyMaterial material{};
+    material.aes256_key.fill(0xFFU);
+    std::string error;
+    CHECK(!provider.resolve_metadata_key(context, material, error));
+    CHECK(error.find("No authorized") != std::string::npos);
+    CHECK(material.aes256_key[0] == 0U);
+
+    context.key_revision = 1U;
+    context.system_version = 0x30000U;
+    CHECK(!provider.resolve_metadata_key(context, material, error));
+}
+
+void test_key_table_provider_rejects_overlapping_or_invalid_records() {
+    SceMetadataKeyRecord first{};
+    first.sce_type = 3U;
+    first.key_revision = 1U;
+    first.minimum_system_version = 10U;
+    first.maximum_system_version = 30U;
+    first.material.aes256_key.fill(0x10U);
+    SceMetadataKeyRecord second = first;
+    second.minimum_system_version = 20U;
+    second.maximum_system_version = 40U;
+    second.material.aes256_key.fill(0x20U);
+    SceMetadataKeyTableProvider overlapping({first, second});
+
+    SceMetadataKeyContext context{};
+    context.sce_type = 3U;
+    context.key_revision = 1U;
+    context.system_version = 25U;
+    SceMetadataKeyMaterial material{};
+    std::string error;
+    CHECK(!overlapping.resolve_metadata_key(context, material, error));
+    CHECK(error.find("overlapping") != std::string::npos);
+
+    SceMetadataKeyRecord invalid = first;
+    invalid.minimum_system_version = 40U;
+    invalid.maximum_system_version = 1U;
+    SceMetadataKeyTableProvider invalid_table({invalid});
+    CHECK(!invalid_table.resolve_metadata_key(context, material, error));
+    CHECK(error.find("invalid version range") != std::string::npos);
+}
+
 void test_metadata_parser_reads_sections_and_key_vault() {
     const auto metadata = make_metadata();
     const auto result = SceMetadataParser{}.parse(metadata, 0x1100U);
@@ -428,6 +507,44 @@ void test_spkg_decoder_rejects_modified_sce_header() {
     CHECK(error.find("changed after PUP inspection") != std::string::npos);
 }
 
+void test_spkg_decoder_rejects_modified_spkg_header_cache() {
+    TempDirectory temp;
+    const std::vector<std::uint8_t> segment(16U, 0x62U);
+    const auto pup_path = temp.path / "modified-spkg.pup";
+    write_bytes(pup_path, make_spkg_pup(segment));
+    auto inspection = PupPackageInspector{}.inspect(pup_path);
+    CHECK(inspection);
+
+    inspection.partitions[0].spkg.flags ^= 1U;
+    FakeKeyProvider keys;
+    IdentityCryptoBackend crypto;
+    SceSpkgMetadataDecoder decoder(keys, crypto);
+    std::ostringstream output(std::ios::out | std::ios::binary);
+    std::string error;
+    CHECK(!decoder.decode_partition_chunk(pup_path, inspection.partitions[0], output, error));
+    CHECK(error.find("SPKG header changed after PUP inspection") != std::string::npos);
+}
+
+void test_spkg_decoder_rejects_segments_outside_package_data_area() {
+    TempDirectory temp;
+    const std::vector<std::uint8_t> segment(16U, 0x63U);
+    auto bytes = make_spkg_pup(segment);
+    const std::size_t metadata_section_offset = 0xA0U + 0x80U + 48U + 64U + 32U;
+    put64(bytes, metadata_section_offset, 0x1000U);
+    const auto pup_path = temp.path / "bad-segment-range.pup";
+    write_bytes(pup_path, bytes);
+    const auto inspection = PupPackageInspector{}.inspect(pup_path);
+    CHECK(inspection);
+
+    FakeKeyProvider keys;
+    IdentityCryptoBackend crypto;
+    SceSpkgMetadataDecoder decoder(keys, crypto);
+    std::ostringstream output(std::ios::out | std::ios::binary);
+    std::string error;
+    CHECK(!decoder.decode_partition_chunk(pup_path, inspection.partitions[0], output, error));
+    CHECK(error.find("declared SPKG package data area") != std::string::npos);
+}
+
 #if defined(VITABRU_HAS_OPENSSL) && VITABRU_HAS_OPENSSL
 std::vector<std::uint8_t> from_hex(const std::string& hex) {
     if ((hex.size() & 1U) != 0U) throw Failure("hex fixture length is odd");
@@ -498,11 +615,16 @@ int main() {
         {"metadata range and key-index validation", test_metadata_parser_rejects_invalid_ranges_and_key_indices},
         {"metadata algorithm validation", test_metadata_parser_rejects_unknown_algorithms},
         {"metadata optional-header bounds", test_metadata_parser_validates_optional_header_bounds},
+        {"exact in-memory metadata key-table resolution", test_key_table_provider_matches_exact_context_and_inclusive_bounds},
+        {"metadata key-table mismatch rejection", test_key_table_provider_rejects_revision_and_version_mismatches},
+        {"overlapping/invalid metadata key-table rejection", test_key_table_provider_rejects_overlapping_or_invalid_records},
         {"SCE/SPKG AES metadata and segment pipeline", test_spkg_decoder_decrypts_and_streams_plain_segment},
         {"firmware key-provider requirement", test_spkg_decoder_requires_matching_metadata_key},
         {"metadata padding and HMAC rejection", test_spkg_decoder_rejects_bad_metadata_padding_and_hmac_section},
         {"DEFLATE segment decoding", test_spkg_decoder_supports_deflate_segments},
         {"SCE header stale-data rejection", test_spkg_decoder_rejects_modified_sce_header},
+        {"SPKG header stale-data rejection", test_spkg_decoder_rejects_modified_spkg_header_cache},
+        {"SPKG package-data segment range", test_spkg_decoder_rejects_segments_outside_package_data_area},
 #if defined(VITABRU_HAS_OPENSSL) && VITABRU_HAS_OPENSSL
         {"OpenSSL AES-CBC known-answer", test_openssl_backend_matches_aes_cbc_known_answer},
         {"OpenSSL AES-256-CBC known-answer", test_openssl_backend_matches_aes256_cbc_known_answer},

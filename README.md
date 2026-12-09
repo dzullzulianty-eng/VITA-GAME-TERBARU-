@@ -217,3 +217,16 @@ The Stage 8B pipeline currently targets a finite homebrew smoke test rather than
 - Adds metadata parser, key-provider, segment decoder, DEFLATE and OpenSSL AES known-answer tests.
 
 **Important:** The parser and crypto/segment pipeline are implemented, but no Sony firmware keys are distributed. A user-provided/authorized key provider is still required for retail firmware. HMAC-protected sections, full signature authentication, all firmware key revisions, complete SPKG multipart semantics, filesystem extraction and firmware module registration remain future stages.
+
+
+## Stage 21 — SPKG integrity boundaries, multipart assembly and authorized key table
+
+- Re-reads and compares every field in the full 0x80-byte SPKG header when decoding, rejecting a stale or changed SPKG header as well as a changed SCE header.
+- Validates the SPKG package-data window and requires every decrypted metadata segment to remain inside it rather than anywhere in the containing PUP entry.
+- Groups filesystem partitions and verifies multipart count, common version/final size, contiguous zero-based part indexes, and overflow-safe decrypted-size totals before staging.
+- Sorts multipart fragments by their declared SPKG part index, verifies each fragment against decrypted_size, and verifies the assembled image size against final_size before installation.
+- Strengthens import/source verification by comparing all SCE and SPKG fields rather than only a small subset.
+- Adds SceMetadataKeyTableProvider, a fail-closed in-memory adapter for user-authorized key material with exact SCE type/revision/version matching, overlapping-record rejection and secret-buffer clearing on destruction.
+- Adds synthetic tests for multipart ordering and failures, live SPKG-header comparison, package-data bounds and metadata key-table rules.
+
+**Important:** The key-table adapter contains no Sony keys and does not implement Android Keystore or a key-import screen. HMAC-protected sections and full SCE/SPKG signature verification remain unsupported; they are not silently accepted. Multipart size/ordering rules are tested with synthetic fixtures and still require validation against actual authorized retail multipart PUP samples. Passing CI does not establish retail firmware bootability or game compatibility. See docs/SPKG_INTEGRITY_KEY_PROVIDER_STAGE21.md.

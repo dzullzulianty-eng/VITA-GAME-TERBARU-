@@ -313,6 +313,59 @@ private:
 
 } // namespace
 
+SceMetadataKeyTableProvider::SceMetadataKeyTableProvider(
+    std::vector<SceMetadataKeyRecord> records)
+    : records_(std::move(records)) {
+    valid_ = std::all_of(records_.begin(), records_.end(),
+        [](const SceMetadataKeyRecord& record) {
+            return record.minimum_system_version <= record.maximum_system_version;
+        });
+}
+
+SceMetadataKeyTableProvider::~SceMetadataKeyTableProvider() {
+    for (auto& record : records_) {
+        secure_clear(record.material.aes256_key);
+        secure_clear(record.material.aes256_iv);
+    }
+}
+
+bool SceMetadataKeyTableProvider::resolve_metadata_key(
+    const SceMetadataKeyContext& context,
+    SceMetadataKeyMaterial& material,
+    std::string& error_message) const {
+    secure_clear(material.aes256_key);
+    secure_clear(material.aes256_iv);
+    error_message.clear();
+
+    if (!valid_) {
+        error_message = "Metadata key table contains an invalid version range";
+        return false;
+    }
+
+    const SceMetadataKeyRecord* match = nullptr;
+    for (const auto& record : records_) {
+        if (record.sce_type != context.sce_type ||
+            record.key_revision != context.key_revision ||
+            context.system_version < record.minimum_system_version ||
+            context.system_version > record.maximum_system_version)
+            continue;
+
+        if (match != nullptr) {
+            error_message = "Metadata key table has overlapping records for this SCE context";
+            return false;
+        }
+        match = &record;
+    }
+
+    if (match == nullptr) {
+        error_message = "No authorized metadata key matches this SCE type, revision and system version";
+        return false;
+    }
+
+    material = match->material;
+    return true;
+}
+
 const char* sce_metadata_error_name(SceMetadataError error) noexcept {
     switch (error) {
     case SceMetadataError::None: return "none";
@@ -549,9 +602,46 @@ bool SceSpkgMetadataDecoder::decode_partition_chunk(
         error_message = "SCE metadata block is too small";
         return false;
     }
-    if (header_length > partition.size ||
-        data_length > partition.size - header_length) {
+    if (header_length > partition.size || data_length > partition.size - header_length ||
+        partition.size < 0x80U || header_length > partition.size - 0x80U) {
         error_message = "SCE header/data lengths escape the PUP entry";
+        return false;
+    }
+
+    // Re-read the full SPKG header before using cached partition metadata.
+    const std::uint64_t spkg_absolute_offset = partition.offset + header_length;
+    std::array<std::uint8_t, 0x80U> spkg_header{};
+    if (!read_file_range(pup, spkg_absolute_offset, spkg_header.data(), spkg_header.size())) {
+        error_message = "Could not re-read the complete SPKG header";
+        return false;
+    }
+    const std::uint32_t spkg_package_type = read_u32_le(spkg_header.data() + 4U);
+    const std::uint32_t spkg_flags = read_u32_le(spkg_header.data() + 8U);
+    const std::uint64_t spkg_update_version = read_u64_le(spkg_header.data() + 16U);
+    const std::uint64_t spkg_final_size = read_u64_le(spkg_header.data() + 24U);
+    const std::uint64_t spkg_decrypted_size = read_u64_le(spkg_header.data() + 32U);
+    const std::uint64_t spkg_package_offset = read_u64_le(spkg_header.data() + 80U);
+    const std::uint64_t spkg_package_size = read_u64_le(spkg_header.data() + 88U);
+    const std::uint64_t spkg_part_index = read_u64_le(spkg_header.data() + 96U);
+    const std::uint64_t spkg_part_count = read_u64_le(spkg_header.data() + 104U);
+
+    if (spkg_package_type != partition.spkg.package_type ||
+        spkg_flags != partition.spkg.flags ||
+        spkg_update_version != partition.spkg.update_version ||
+        spkg_final_size != partition.spkg.final_size ||
+        spkg_decrypted_size != partition.spkg.decrypted_size ||
+        spkg_package_offset != partition.spkg.package_offset ||
+        spkg_package_size != partition.spkg.package_size ||
+        spkg_part_index != partition.spkg.part_index ||
+        spkg_part_count != partition.spkg.part_count) {
+        error_message = "SPKG header changed after PUP inspection; refusing stale partition metadata";
+        return false;
+    }
+    if (partition.spkg.package_offset < header_length + 0x80U ||
+        partition.spkg.package_size == 0U ||
+        !range_fits(partition.spkg.package_offset,
+                    partition.spkg.package_size, partition.size)) {
+        error_message = "SPKG data area is outside the declared PUP entry";
         return false;
     }
 
@@ -665,6 +755,17 @@ bool SceSpkgMetadataDecoder::decode_partition_chunk(
         error_message = "SCE metadata parse failed (" +
             std::string(sce_metadata_error_name(parsed.error)) + "): " + parsed.message;
         return false;
+    }
+
+    // Metadata segment offsets are relative to the enclosing SPKG entry. They
+    // must be contained by the package-data window, not just by the PUP record.
+    for (const auto& section : parsed.metadata.sections) {
+        if (section.offset < partition.spkg.package_offset ||
+            !range_fits(section.offset - partition.spkg.package_offset,
+                        section.size, partition.spkg.package_size)) {
+            error_message = "Metadata section escapes the declared SPKG package data area";
+            return false;
+        }
     }
 
     // Hash metadata is parsed and bounded, but not accepted for extraction

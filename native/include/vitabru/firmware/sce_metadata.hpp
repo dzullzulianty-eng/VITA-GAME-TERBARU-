@@ -104,6 +104,17 @@ struct SceMetadataKeyMaterial {
     std::array<std::uint8_t, 16U> aes256_iv{};
 };
 
+// A fail-closed in-memory table adapter. Records must be supplied by the
+// application from key material the user is authorized to use; this class
+// neither embeds nor persists firmware keys.
+struct SceMetadataKeyRecord {
+    std::uint16_t sce_type{};
+    std::uint8_t key_revision{};
+    std::uint64_t minimum_system_version{};
+    std::uint64_t maximum_system_version{};
+    SceMetadataKeyMaterial material{};
+};
+
 class ISceMetadataKeyProvider {
 public:
     virtual ~ISceMetadataKeyProvider() = default;
@@ -114,6 +125,28 @@ public:
         const SceMetadataKeyContext& context,
         SceMetadataKeyMaterial& material,
         std::string& error_message) const = 0;
+};
+
+// Resolves a key only when exactly one record matches the complete
+// SCE-type/revision/system-version tuple. Overlapping matches fail closed.
+class SceMetadataKeyTableProvider final : public ISceMetadataKeyProvider {
+public:
+    explicit SceMetadataKeyTableProvider(std::vector<SceMetadataKeyRecord> records);
+    ~SceMetadataKeyTableProvider() override;
+
+    SceMetadataKeyTableProvider(const SceMetadataKeyTableProvider&) = delete;
+    SceMetadataKeyTableProvider& operator=(const SceMetadataKeyTableProvider&) = delete;
+    SceMetadataKeyTableProvider(SceMetadataKeyTableProvider&&) = delete;
+    SceMetadataKeyTableProvider& operator=(SceMetadataKeyTableProvider&&) = delete;
+
+    [[nodiscard]] bool resolve_metadata_key(
+        const SceMetadataKeyContext& context,
+        SceMetadataKeyMaterial& material,
+        std::string& error_message) const override;
+
+private:
+    std::vector<SceMetadataKeyRecord> records_;
+    bool valid_{true};
 };
 
 class ISceCryptoBackend {

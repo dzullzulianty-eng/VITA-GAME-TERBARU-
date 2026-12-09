@@ -118,6 +118,8 @@ constexpr std::uint64_t kBootSectorSize = 512U;
     case PupError::PartitionImageTooLarge: return "Decoded partition exceeds the configured size limit";
     case PupError::TransactionFailure: return "Could not atomically install firmware images";
     case PupError::RollbackFailure: return "Installation failed and the previous destination could not be restored";
+    case PupError::SpkgPartSequenceInvalid: return "SPKG multipart sequence is incomplete, duplicated or inconsistent";
+    case PupError::SpkgDecryptedSizeMismatch: return "SPKG decrypted fragment sizes do not match the declared final size";
     }
     return "Unknown PUP error";
 }
@@ -126,16 +128,30 @@ constexpr std::uint64_t kBootSectorSize = 512U;
         a.pup_version != b.pup_version ||
         a.firmware_version != b.firmware_version ||
         a.build_number != b.build_number ||
+        a.entry_count != b.entry_count ||
         a.partitions.size() != b.partitions.size())
         return false;
     for (std::size_t i = 0U; i < a.partitions.size(); ++i) {
         const auto& x = a.partitions[i];
         const auto& y = b.partitions[i];
         if (x.table_index != y.table_index || x.type_id != y.type_id ||
-            x.entry_id != y.entry_id || x.offset != y.offset || x.size != y.size ||
+            x.name != y.name || x.entry_id != y.entry_id ||
+            x.offset != y.offset || x.size != y.size ||
+            x.sce_platform != y.sce_platform ||
+            x.sce_key_revision != y.sce_key_revision ||
+            x.sce_type != y.sce_type ||
+            x.sce_metadata_offset != y.sce_metadata_offset ||
             x.sce_header_length != y.sce_header_length ||
+            x.sce_data_length != y.sce_data_length ||
             x.spkg.package_type != y.spkg.package_type ||
-            x.spkg.final_size != y.spkg.final_size)
+            x.spkg.flags != y.spkg.flags ||
+            x.spkg.update_version != y.spkg.update_version ||
+            x.spkg.final_size != y.spkg.final_size ||
+            x.spkg.decrypted_size != y.spkg.decrypted_size ||
+            x.spkg.package_offset != y.spkg.package_offset ||
+            x.spkg.package_size != y.spkg.package_size ||
+            x.spkg.part_index != y.spkg.part_index ||
+            x.spkg.part_count != y.spkg.part_count)
             return false;
     }
     return true;
@@ -302,6 +318,8 @@ const char* pup_error_name(PupError error) noexcept {
     case PupError::PartitionImageTooLarge: return "partition-image-too-large";
     case PupError::TransactionFailure: return "transaction-failure";
     case PupError::RollbackFailure: return "rollback-failure";
+    case PupError::SpkgPartSequenceInvalid: return "spkg-part-sequence-invalid";
+    case PupError::SpkgDecryptedSizeMismatch: return "spkg-decrypted-size-mismatch";
     }
     return "unknown";
 }
@@ -436,8 +454,12 @@ PupInspection PupPackageInspector::inspect(const std::filesystem::path& path) co
         info.package_size = read_u64_le(spkg_header, 88U);
         info.part_index = read_u64_le(spkg_header, 96U);
         info.part_count = read_u64_le(spkg_header, 104U);
+        const std::uint64_t minimum_package_offset = header_length + kSpkgHeaderSize;
         if (info.package_type >= 0x1CU || info.final_size == 0U ||
-            info.decrypted_size == 0U ||
+            info.decrypted_size == 0U || info.package_offset < minimum_package_offset ||
+            info.package_offset > entry_size || info.package_size == 0U ||
+            info.package_size > entry_size - info.package_offset ||
+            (info.part_count == 0U && info.part_index != 0U) ||
             (info.part_count != 0U && info.part_index >= info.part_count)) {
             result.error = PupError::InvalidSpkgHeader;
             result.message = failure_message(result.error);
@@ -666,14 +688,103 @@ FirmwareInstallResult PupFirmwareInstaller::install(
         return result;
     }
 
-    std::map<std::uint8_t, std::uint64_t> accumulated_sizes;
-    std::map<std::uint8_t, std::filesystem::path> staged_images;
+    // Validate every filesystem partition group before creating or replacing
+    // any image. A zero part_count is accepted only for a single legacy part.
+    std::map<std::uint8_t, std::vector<const PupPartition*>> partition_groups;
     for (const PupPartition& partition : inspection.partitions) {
-        if (!is_filesystem_partition(partition.type_id)) {
+        if (is_filesystem_partition(partition.type_id))
+            partition_groups[partition.type_id].push_back(&partition);
+        else
             result.skipped_components.push_back(partition.name);
-            continue;
+    }
+
+    std::map<std::uint8_t, std::uint64_t> expected_final_sizes;
+    for (auto& [type_id, parts] : partition_groups) {
+        (void)type_id;
+        if (parts.empty()) continue;
+        const std::uint64_t declared_count =
+            parts.front()->spkg.part_count == 0U ? 1U : parts.front()->spkg.part_count;
+        const std::uint64_t declared_final_size = parts.front()->spkg.final_size;
+        const std::uint64_t update_version = parts.front()->spkg.update_version;
+        if (declared_count != parts.size() ||
+            (parts.front()->spkg.part_count == 0U && parts.size() != 1U)) {
+            result.error = PupError::SpkgPartSequenceInvalid;
+            result.message = failure_message(result.error);
+            return result;
         }
 
+        std::sort(parts.begin(), parts.end(),
+            [](const PupPartition* lhs, const PupPartition* rhs) {
+                if (lhs->spkg.part_index != rhs->spkg.part_index)
+                    return lhs->spkg.part_index < rhs->spkg.part_index;
+                return lhs->table_index < rhs->table_index;
+            });
+
+        std::uint64_t total_decrypted_size = 0U;
+        for (std::size_t index = 0U; index < parts.size(); ++index) {
+            const PupPartition& part = *parts[index];
+            if (part.spkg.part_count != parts.front()->spkg.part_count ||
+                part.spkg.final_size != declared_final_size ||
+                part.spkg.update_version != update_version ||
+                part.spkg.part_index != static_cast<std::uint64_t>(index)) {
+                result.error = PupError::SpkgPartSequenceInvalid;
+                result.message = failure_message(result.error);
+                return result;
+            }
+            if (part.spkg.decrypted_size == 0U ||
+                part.spkg.decrypted_size >
+                    std::numeric_limits<std::uint64_t>::max() - total_decrypted_size) {
+                result.error = PupError::SpkgDecryptedSizeMismatch;
+                result.message = failure_message(result.error);
+                return result;
+            }
+            total_decrypted_size += part.spkg.decrypted_size;
+        }
+
+        if (declared_final_size > config_.maximum_partition_size) {
+            result.error = PupError::PartitionImageTooLarge;
+            result.message = failure_message(result.error);
+            return result;
+        }
+        if (total_decrypted_size != declared_final_size) {
+            result.error = PupError::SpkgDecryptedSizeMismatch;
+            result.message = failure_message(result.error);
+            return result;
+        }
+        expected_final_sizes[type_id] = declared_final_size;
+    }
+
+    std::vector<const PupPartition*> ordered_partitions;
+    for (const auto& [type_id, parts] : partition_groups) {
+        (void)type_id;
+        ordered_partitions.insert(ordered_partitions.end(), parts.begin(), parts.end());
+    }
+
+    std::error_code ec;
+    const std::filesystem::path parent = destination_directory.has_parent_path()
+        ? destination_directory.parent_path() : std::filesystem::current_path();
+    std::filesystem::create_directories(parent, ec);
+    if (ec) {
+        result.error = PupError::DestinationError;
+        result.message = failure_message(result.error) + ": " + ec.message();
+        return result;
+    }
+    const std::string suffix = timestamp_suffix();
+    const std::filesystem::path stage_directory =
+        parent / (destination_directory.filename().string() + ".stage-" + suffix);
+    const std::filesystem::path backup_directory =
+        parent / (destination_directory.filename().string() + ".backup-" + suffix);
+    std::filesystem::create_directory(stage_directory, ec);
+    if (ec) {
+        result.error = PupError::DestinationError;
+        result.message = failure_message(result.error) + ": " + ec.message();
+        return result;
+    }
+
+    std::map<std::uint8_t, std::uint64_t> accumulated_sizes;
+    std::map<std::uint8_t, std::filesystem::path> staged_images;
+    for (const PupPartition* partition_ptr : ordered_partitions) {
+        const PupPartition& partition = *partition_ptr;
         const std::uint64_t current_size = accumulated_sizes[partition.type_id];
         if (current_size > config_.maximum_partition_size) {
             std::filesystem::remove_all(stage_directory, ec);
@@ -728,8 +839,24 @@ FirmwareInstallResult PupFirmwareInstaller::install(
             result.message = failure_message(result.error) + ": partition write failed";
             return result;
         }
+        if (fragment_size != partition.spkg.decrypted_size) {
+            std::filesystem::remove_all(stage_directory, ec);
+            result.error = PupError::SpkgDecryptedSizeMismatch;
+            result.message = failure_message(result.error) + ": " + partition.name +
+                " part " + std::to_string(partition.spkg.part_index);
+            return result;
+        }
         accumulated_sizes[partition.type_id] = current_size + fragment_size;
         staged_images[partition.type_id] = image_path;
+    }
+
+    for (const auto& [type_id, expected_size] : expected_final_sizes) {
+        if (accumulated_sizes[type_id] != expected_size) {
+            std::filesystem::remove_all(stage_directory, ec);
+            result.error = PupError::SpkgDecryptedSizeMismatch;
+            result.message = failure_message(result.error) + ": " + partition_name(type_id);
+            return result;
+        }
     }
 
     if (staged_images.empty()) {

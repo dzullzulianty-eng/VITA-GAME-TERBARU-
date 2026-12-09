@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -32,7 +33,9 @@ void put64(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint64_t v
         bytes[offset + i] = static_cast<std::uint8_t>(value >> (i * 8U));
 }
 
-std::vector<std::uint8_t> make_pup(const std::vector<std::uint8_t>& partition_ids) {
+std::vector<std::uint8_t> make_pup(
+    const std::vector<std::uint8_t>& partition_ids,
+    const std::vector<std::uint64_t>& part_index_overrides = {}) {
     constexpr std::size_t header_size = 0x80U;
     constexpr std::size_t record_size = 0x20U;
     constexpr std::size_t payload_size = 0x1100U;
@@ -44,6 +47,10 @@ std::vector<std::uint8_t> make_pup(const std::vector<std::uint8_t>& partition_id
     put32(bytes, 0x10U, 0x03740000U);
     put32(bytes, 0x14U, 1234U);
     put32(bytes, 0x18U, static_cast<std::uint32_t>(partition_ids.size()));
+
+    std::map<std::uint8_t, std::uint64_t> part_counts;
+    for (const auto id : partition_ids) ++part_counts[id];
+    std::map<std::uint8_t, std::uint64_t> part_indices;
 
     for (std::size_t i = 0U; i < partition_ids.size(); ++i) {
         const std::size_t record = header_size + i * record_size;
@@ -67,12 +74,15 @@ std::vector<std::uint8_t> make_pup(const std::vector<std::uint8_t>& partition_id
         put32(bytes, spkg + 4U, partition_ids[i]);
         put32(bytes, spkg + 8U, 1U);
         put64(bytes, spkg + 16U, 0x03740000U);
-        put64(bytes, spkg + 24U, 0x1000U);
+        put64(bytes, spkg + 24U, part_counts[partition_ids[i]] * 0x1000U);
         put64(bytes, spkg + 32U, 0x1000U);
         put64(bytes, spkg + 80U, 0x1080U);
         put64(bytes, spkg + 88U, 0x80U);
-        put64(bytes, spkg + 96U, 0U);
-        put64(bytes, spkg + 104U, 1U);
+        const std::uint64_t default_part_index = part_indices[partition_ids[i]]++;
+        const std::uint64_t part_index = part_index_overrides.empty()
+            ? default_part_index : part_index_overrides.at(i);
+        put64(bytes, spkg + 96U, part_index);
+        put64(bytes, spkg + 104U, part_counts[partition_ids[i]]);
     }
     return bytes;
 }
@@ -130,6 +140,20 @@ std::vector<std::uint8_t> read_bytes(const std::filesystem::path& path) {
     return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input),
                                      std::istreambuf_iterator<char>());
 }
+
+class MultipartMarkerDecoder final : public ISceSpkgDecoder {
+public:
+    bool decode_partition_chunk(const std::filesystem::path&,
+                                const PupPartition& partition,
+                                std::ostream& plaintext,
+                                std::string&) const override {
+        auto image = make_fat_image();
+        image[512U] = partition.spkg.part_index == 0U ? 0x11U : 0x22U;
+        plaintext.write(reinterpret_cast<const char*>(image.data()),
+                        static_cast<std::streamsize>(image.size()));
+        return plaintext.good();
+    }
+};
 
 class FakeDecoder final : public ISceSpkgDecoder {
 public:
@@ -279,6 +303,53 @@ void test_reimport_replaces_only_matching_category() {
     CHECK(saved && saved.partitions.size() == 2U);
 }
 
+void test_installs_multipart_partitions_in_declared_index_order() {
+    TempDirectory temp;
+    const auto pup = temp.path / "multipart.pup";
+    // The PUP table order is intentionally reversed relative to SPKG order.
+    write_bytes(pup, make_pup({0x17U, 0x17U}, {1U, 0U}));
+    MultipartMarkerDecoder decoder;
+    const auto destination = temp.path / "multipart-images";
+    const auto installed = PupFirmwareInstaller{}.install(pup, destination, decoder);
+    CHECK(installed);
+    const auto image = read_bytes(destination / "sa0.img");
+    CHECK(image.size() == 8192U);
+    CHECK(image[512U] == 0x11U);
+    CHECK(image[4096U + 512U] == 0x22U);
+}
+
+void test_rejects_incomplete_or_duplicate_multipart_sequence() {
+    TempDirectory temp;
+    const auto pup = temp.path / "bad-multipart.pup";
+    auto bytes = make_pup({0x17U, 0x17U});
+    const std::size_t second_spkg = 0x80U + 2U * 0x20U + 0x1100U + 0x1000U;
+    put64(bytes, second_spkg + 96U, 0U);
+    write_bytes(pup, bytes);
+
+    const auto destination = temp.path / "existing-images";
+    std::filesystem::create_directories(destination);
+    write_bytes(destination / "old.marker", {0xA5U});
+    FakeDecoder decoder;
+    const auto result = PupFirmwareInstaller{}.install(pup, destination, decoder);
+    CHECK(!result);
+    CHECK(result.error == PupError::SpkgPartSequenceInvalid);
+    CHECK(std::filesystem::exists(destination / "old.marker"));
+}
+
+void test_rejects_declared_fragment_size_mismatch() {
+    TempDirectory temp;
+    const auto pup = temp.path / "bad-fragment-size.pup";
+    auto bytes = make_pup({0x17U});
+    const std::size_t spkg = 0x80U + 0x20U + 0x1000U;
+    put64(bytes, spkg + 32U, 0x0FFFU);
+    write_bytes(pup, bytes);
+
+    FakeDecoder decoder;
+    const auto result = PupFirmwareInstaller{}.install(pup, temp.path / "images", decoder);
+    CHECK(!result);
+    CHECK(result.error == PupError::SpkgDecryptedSizeMismatch);
+}
+
 void test_installs_validated_main_images_transactionally() {
     TempDirectory temp;
     const auto pup = temp.path / "main" / "PSP2UPDAT.PUP";
@@ -360,6 +431,9 @@ int main() {
         {"separate canonical PUP slots", test_import_stores_same_named_files_in_distinct_slots},
         {"import category mismatch", test_import_slot_mismatch_does_not_write},
         {"safe PUP replacement", test_reimport_replaces_only_matching_category},
+        {"multipart image segments follow declared SPKG part index", test_installs_multipart_partitions_in_declared_index_order},
+        {"duplicate/incomplete multipart sequence rejection", test_rejects_incomplete_or_duplicate_multipart_sequence},
+        {"SPKG decrypted-size reconciliation", test_rejects_declared_fragment_size_mismatch},
         {"main partition image install", test_installs_validated_main_images_transactionally},
         {"pd0 exFAT and sa0 FAT install", test_installs_preinstalled_exfat_and_font_fat_images},
         {"decoder/image rollback safety", test_decoder_or_image_failure_keeps_previous_install_untouched},
