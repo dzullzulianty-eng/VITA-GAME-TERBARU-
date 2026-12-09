@@ -347,12 +347,20 @@ SceSystemProviderResult SceSystemModuleProvider::install_verified_handlers(
                 return result;
             }
 
+            if (registry.find_function_token(entry.library_nid, entry.library_name,
+                                             entry.minimum_library_version, entry.symbol_nid)) {
+                ++result.reused_functions;
+                continue;
+            }
+            auto handler = handler_for(entry);
+            if (!handler) {
+                result.error = SceSystemProviderError::RegistryRejected;
+                result.message = std::string("No audited HLE implementation for catalog symbol ") + entry.symbol_name;
+                return result;
+            }
             const auto registration = registry.register_context_function(
                 entry.library_nid, entry.library_name, selected_library->version,
-                entry.symbol_nid,
-                [](HleCallContext& context) -> std::int32_t {
-                    return static_cast<std::int32_t>(context.thread_id);
-                });
+                entry.symbol_nid, std::move(handler));
             if (!registration) {
                 result.error = SceSystemProviderError::RegistryRejected;
                 result.message = registration.message;
