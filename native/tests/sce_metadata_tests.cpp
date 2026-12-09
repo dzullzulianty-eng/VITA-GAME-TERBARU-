@@ -452,6 +452,22 @@ void test_openssl_backend_matches_aes_cbc_known_answer() {
     CHECK(plaintext == expected);
 }
 
+void test_openssl_backend_matches_aes256_cbc_known_answer() {
+    OpenSslSceCryptoBackend crypto;
+    const auto ciphertext = from_hex("f58c4c04d6e5f1ba779eabfb5f7bfbd6");
+    const auto expected = from_hex("6bc1bee22e409f96e93d7e117393172a");
+    const auto key_vec = from_hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+    const auto iv_vec = from_hex("000102030405060708090a0b0c0d0e0f");
+    std::array<std::uint8_t,32U> key{};
+    std::array<std::uint8_t,16U> iv{};
+    std::copy(key_vec.begin(), key_vec.end(), key.begin());
+    std::copy(iv_vec.begin(), iv_vec.end(), iv.begin());
+    std::vector<std::uint8_t> plaintext;
+    std::string error;
+    CHECK(crypto.decrypt_aes256_cbc_no_padding(ciphertext, key, iv, plaintext, error));
+    CHECK(plaintext == expected);
+}
+
 void test_openssl_backend_matches_aes_ctr_known_answer() {
     OpenSslSceCryptoBackend crypto;
     const auto ciphertext = from_hex("874d6191b620e3261bef6864990db6ce");
@@ -489,6 +505,7 @@ int main() {
         {"SCE header stale-data rejection", test_spkg_decoder_rejects_modified_sce_header},
 #if defined(VITABRU_HAS_OPENSSL) && VITABRU_HAS_OPENSSL
         {"OpenSSL AES-CBC known-answer", test_openssl_backend_matches_aes_cbc_known_answer},
+        {"OpenSSL AES-256-CBC known-answer", test_openssl_backend_matches_aes256_cbc_known_answer},
         {"OpenSSL AES-CTR known-answer", test_openssl_backend_matches_aes_ctr_known_answer},
 #endif
     };
