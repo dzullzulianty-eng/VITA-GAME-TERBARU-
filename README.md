@@ -111,38 +111,26 @@ The native core links zlib through `ZLIB::ZLIB`. An Android NDK can build the na
     │   ├── VIRTUAL_MEMORY_STAGE2.md
     │   ├── ELF_SELF_LOADER_STAGE3.md
     │   ├── ELF_SELF_LOADER_STAGE4.md
-    │   └── SCE_MODULE_LINKER_STAGE5.md
+    │   ├── SCE_MODULE_LINKER_STAGE5.md
+    │   └── GXM_GLES3_RENDERER_STAGE14.md
     └── native/
         ├── CMakeLists.txt
-        ├── include/vitabru/armv7/
-        │   ├── cpu.hpp
-        │   ├── elf_loader.hpp
-        │   ├── module_linker.hpp
-        │   ├── import_patcher.hpp
-        │   ├── hle_registry.hpp
-        │   └── kernel_runtime.hpp
-        │   ├── memory.hpp
-        │   ├── types.hpp
-        │   └── virtual_memory.hpp
-        ├── src/armv7/
-        │   ├── arm.cpp
-        │   ├── cpu.cpp
-        │   ├── elf_loader.cpp
-        │   ├── module_linker.cpp
-        │   ├── import_patcher.cpp
-        │   ├── hle_registry.cpp
-        │   └── kernel_runtime.cpp
-        │   ├── memory.cpp
-        │   ├── thumb.cpp
-        │   └── virtual_memory.cpp
+        ├── include/vitabru/
+        │   ├── armv7/
+        │   └── gxm/
+        │       ├── abi.hpp
+        │       ├── runtime.hpp
+        │       └── gles3_backend.hpp
+        ├── src/
+        │   ├── armv7/
+        │   └── gxm/
+        │       ├── runtime.cpp
+        │       ├── gles3_backend.cpp
+        │       └── gles3_backend_android.cpp (Android only)
         └── tests/
-            ├── armv7_cpu_tests.cpp
-            ├── elf_loader_tests.cpp
-            ├── module_linker_tests.cpp
-            ├── import_patcher_tests.cpp
-            └── kernel_runtime_tests.cpp
-            ├── memory_cpu_integration_tests.cpp
-            └── virtual_memory_tests.cpp
+            ├── armv7 and kernel subsystem tests
+            ├── gxm_runtime_tests.cpp
+            └── gles3_backend_tests.cpp
 
 Extend this project in small testable increments. Do not claim console/game compatibility from subsystem smoke tests alone.
 
