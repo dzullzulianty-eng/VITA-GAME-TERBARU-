@@ -134,8 +134,8 @@ void vulkan_driver_executes_offscreen_clear_scene_when_available() {
     context.command_pool = pool;
 
     {
-        armv7::PhysicalMemory guest_physical;
-        armv7::VirtualMemory guest_memory(guest_physical);
+        vitabru::armv7::PhysicalMemory guest_physical;
+        vitabru::armv7::VirtualMemory guest_memory(guest_physical);
         VulkanBackend backend(context);
         CHECK(backend.initialize({}) == Error::None);
         CHECK(backend.create_context(1U, {}) == Error::None);
