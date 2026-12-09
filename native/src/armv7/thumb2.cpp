@@ -1,5 +1,6 @@
 #include "vitabru/armv7/cpu.hpp"
 
+#include <bit>
 #include <cstdint>
 
 namespace vitabru::armv7 {
