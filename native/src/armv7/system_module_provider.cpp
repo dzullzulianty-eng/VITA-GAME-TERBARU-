@@ -6,6 +6,8 @@
 #include <array>
 #include <stdexcept>
 #include <limits>
+#include <new>
+#include <utility>
 
 namespace vitabru::armv7 {
 namespace {
