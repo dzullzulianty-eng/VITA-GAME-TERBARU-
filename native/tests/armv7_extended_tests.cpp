@@ -122,6 +122,28 @@ void test_a32_qdadd_saturates_both_stages() {
     REQUIRE(cpu.register_value(0U) == 0x7FFFFFFFU);
     REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
 }
+void test_a32_qdadd_intermediate_saturation_sets_q() {
+    AddressSpace memory;
+    memory.map(0x0000U, 0x100U, AddressSpace::ReadWriteExecute);
+    memory.write32(0x0000U, 0xE1410052U); // QDADD r0, r1, r2
+    Armv7Cpu cpu(memory);
+    cpu.set_register(1U, 0x40000000U);
+    cpu.set_register(2U, 0x80000001U);
+    REQUIRE(cpu.step().status == StepStatus::Executed);
+    REQUIRE(cpu.register_value(0U) == 0U);
+    REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+}
+void test_a32_qdsub_intermediate_saturation_sets_q() {
+    AddressSpace memory;
+    memory.map(0x0000U, 0x100U, AddressSpace::ReadWriteExecute);
+    memory.write32(0x0000U, 0xE1610052U); // QDSUB r0, r1, r2
+    Armv7Cpu cpu(memory);
+    cpu.set_register(1U, 0xBFFFFFFFU);
+    cpu.set_register(2U, 0x80000000U);
+    REQUIRE(cpu.step().status == StepStatus::Executed);
+    REQUIRE(cpu.register_value(0U) == 0U);
+    REQUIRE((cpu.cpsr_value() & cpsr::Q) != 0U);
+}
 void test_a32_qdsub_saturates_negative_result() {
     AddressSpace memory;
     memory.map(0x0000U, 0x100U, AddressSpace::ReadWriteExecute);
@@ -310,6 +332,8 @@ int main() {
         {"A32 SWP", test_a32_swp_word}, {"A32 SWPB", test_a32_swpb},
         {"A32 QADD", test_a32_qadd}, {"A32 QSUB", test_a32_qsub},
         {"A32 QDADD", test_a32_qdadd}, {"A32 QDADD saturation", test_a32_qdadd_saturates_both_stages},
+        {"A32 QDADD intermediate-only saturation", test_a32_qdadd_intermediate_saturation_sets_q},
+        {"A32 QDSUB intermediate-only saturation", test_a32_qdsub_intermediate_saturation_sets_q},
         {"A32 QDSUB saturation", test_a32_qdsub_saturates_negative_result},
         {"A32 sticky Q flag", test_a32_q_flag_is_sticky},
         {"A32 REV family", test_a32_reverse_instruction_family},

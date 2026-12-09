@@ -37,7 +37,7 @@ See docs/ELF_SELF_LOADER_STAGE3.md.
 
 The CPU core now has additional decoders for CLZ, 64-bit long multiply/accumulate, SWP/SWPB, saturating Q arithmetic, REV/REV16/REVSH/RBIT, Thumb-2 32-bit branch forms, MOVW/MOVT, ADDW/SUBW, selected shifted-register ALU operations and immediate-offset load/store forms. A dedicated CTest target and GitHub Actions workflow exercise these additions.
 
-This remains a partial ARMv7-A implementation. The full A32/T32 instruction space, VFPv3, NEON, CP15/MMU/TLB, exclusive-monitor behavior across multiple cores, timing, and exhaustive architectural conformance are not implemented. See docs/ARMV7_A32_THUMB2_STAGE4.md for the exact scope and validation commands.
+This remains a partial ARMv7-A implementation. The full A32/T32 instruction space, VFPv3, NEON, CP15/MMU/TLB, exclusive-monitor behavior across multiple cores, timing, and exhaustive architectural conformance are not implemented. The native workflow runs both CTest and ASan/UBSan configurations. See docs/ARMV7_A32_THUMB2_STAGE4.md for the exact scope and validation commands.
 
 ## Current limitations
 
@@ -56,12 +56,16 @@ An Android NDK can build the native static library once its toolchain file is su
 ## Repository layout
 
     .
+    ├── .github/
+    │   └── workflows/
+    │       └── native-armv7-tests.yml
     ├── CMakeLists.txt
     ├── README.md
     ├── docs/
     │   ├── ARM_CPU_STAGE1.md
     │   ├── VIRTUAL_MEMORY_STAGE2.md
-    │   └── ELF_SELF_LOADER_STAGE3.md
+    │   ├── ELF_SELF_LOADER_STAGE3.md
+    │   └── ARMV7_A32_THUMB2_STAGE4.md
     └── native/
         ├── CMakeLists.txt
         ├── include/vitabru/armv7/
@@ -72,13 +76,16 @@ An Android NDK can build the native static library once its toolchain file is su
         │   └── virtual_memory.hpp
         ├── src/armv7/
         │   ├── arm.cpp
+        │   ├── armv7_extended.cpp
         │   ├── cpu.cpp
         │   ├── elf_loader.cpp
         │   ├── memory.cpp
         │   ├── thumb.cpp
+        │   ├── thumb2.cpp
         │   └── virtual_memory.cpp
         └── tests/
             ├── armv7_cpu_tests.cpp
+            ├── armv7_extended_tests.cpp
             ├── elf_loader_tests.cpp
             ├── memory_cpu_integration_tests.cpp
             └── virtual_memory_tests.cpp
