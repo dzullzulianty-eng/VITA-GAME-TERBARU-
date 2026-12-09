@@ -921,6 +921,10 @@ Error VulkanBackend::submit_scene(
     bool render_pass_started = false;
     std::vector<BufferResource> transient_buffers;
     const auto cleanup = [&]() noexcept {
+        if (render_pass_started && command_buffer != VK_NULL_HANDLE) {
+            vkCmdEndRenderPass(command_buffer);
+            render_pass_started = false;
+        }
         if (fence != VK_NULL_HANDLE) vkDestroyFence(context_.device, fence, nullptr);
         for (auto& buffer : transient_buffers) destroy_buffer(buffer);
         if (command_buffer != VK_NULL_HANDLE)
@@ -1132,6 +1136,8 @@ Error VulkanBackend::submit_scene(
         }
         result = vkWaitForFences(context_.device, 1U, &fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
         if (result != VK_SUCCESS) {
+            // The submission may still reference transient buffers; drain the queue before freeing them.
+            (void)vkQueueWaitIdle(context_.graphics_queue);
             cleanup();
             return fail_vk(result, "vkWaitForFences(scene)");
         }
@@ -1143,19 +1149,15 @@ Error VulkanBackend::submit_scene(
         last_error_.clear();
         return Error::None;
     } catch (const armv7::MemoryFault& error) {
-        if (render_pass_started) vkCmdEndRenderPass(command_buffer);
         cleanup();
         return fail(Error::GuestMemoryFault, error.what());
     } catch (const std::bad_alloc&) {
-        if (render_pass_started) vkCmdEndRenderPass(command_buffer);
         cleanup();
         return fail(Error::OutOfMemory, "Host allocation failed while preparing Vulkan guest scene");
     } catch (const std::exception& error) {
-        if (render_pass_started) vkCmdEndRenderPass(command_buffer);
         cleanup();
         return fail(Error::Unsupported, error.what());
     } catch (...) {
-        if (render_pass_started) vkCmdEndRenderPass(command_buffer);
         cleanup();
         return fail(Error::BackendFailure, "Unknown exception while submitting Vulkan guest scene");
     }
