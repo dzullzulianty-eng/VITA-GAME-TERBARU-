@@ -106,6 +106,111 @@ void stack_argument_reads_banked_user_sp(){
  cpu.set_register(13U,stack);auto step=cpu.step();auto r=h.dispatch(cpu,f.memory,step,0x40U,0x20U);
  CHECK(r);CHECK(cpu.register_value(0U)==0x1274U);
 }
+
+std::pair<HleDispatchResult, std::uint32_t> invoke_catalog(
+    Fixture& fixture, SceHleRegistry& registry, std::uint32_t library_nid,
+    const char* library_name, std::uint32_t function_nid,
+    const std::array<std::uint32_t, 4U>& arguments,
+    std::uint32_t thread_id = 0x1234U, std::uint32_t process_id = 0x55U) {
+    const auto token = registry.find_function_token(library_nid, library_name, 1U, function_nid);
+    if (!token) throw Failure("verified catalog function token was not installed");
+    fixture.put32(svc, 0xEF000000U | *token);
+    Armv7Cpu cpu(fixture.memory);
+    cpu.reset(svc, false);
+    cpu.set_cpsr_value((cpu.cpsr_value() & ~cpsr::ModeMask) | mode_bits(CpuMode::User));
+    cpu.set_register(0U, arguments[0]);
+    cpu.set_register(1U, arguments[1]);
+    cpu.set_register(2U, arguments[2]);
+    cpu.set_register(3U, arguments[3]);
+    cpu.set_register(13U, stack);
+    const auto step = cpu.step();
+    const auto result = registry.dispatch(cpu, fixture.memory, step, thread_id, process_id);
+    return {result, cpu.register_value(0U)};
+}
+
+void verified_catalog_installs_idempotently_and_dispatches_context_services() {
+    Fixture fixture;
+    SceHleRegistry registry;
+    const auto installed = SceSystemModuleProvider::install_verified_catalog("3.60", registry);
+    CHECK(installed);
+    CHECK(installed.registered_functions == 6U);
+    CHECK(installed.reused_functions == 0U);
+    CHECK(registry.function_count() == 6U);
+
+    const auto repeated = SceSystemModuleProvider::install_verified_catalog("3.60", registry);
+    CHECK(repeated);
+    CHECK(repeated.registered_functions == 0U);
+    CHECK(repeated.reused_functions == 6U);
+    CHECK(registry.function_count() == 6U);
+
+    const auto tid = invoke_catalog(fixture, registry, 0xCAE9ACE6U, "SceLibKernel",
+                                    0x0FB972F9U, {});
+    CHECK(tid.first);
+    CHECK(tid.second == 0x1234U);
+    const auto pid = invoke_catalog(fixture, registry, 0x859A24B1U, "SceThreadmgr",
+                                    0x9DCB4B7AU, {});
+    CHECK(pid.first);
+    CHECK(pid.second == 0x55U);
+}
+
+void verified_catalog_memory_services_validate_and_preserve_guest_semantics() {
+    Fixture fixture;
+    SceHleRegistry registry;
+    CHECK(SceSystemModuleProvider::install_verified_catalog("3.60", registry));
+
+    constexpr std::uint32_t source = va + 0x500U;
+    constexpr std::uint32_t destination = va + 0x510U;
+    for (std::uint32_t i = 0U; i < 8U; ++i)
+        fixture.memory.write8(source + i, static_cast<std::uint8_t>(i + 1U), MemoryPrivilege::Kernel);
+
+    auto copied = invoke_catalog(fixture, registry, 0xCAE9ACE6U, "SceLibKernel",
+                                 0x14E9DBD7U, {destination, source, 8U, 0U});
+    CHECK(copied.first);
+    CHECK(copied.second == destination);
+    for (std::uint32_t i = 0U; i < 8U; ++i)
+        CHECK(fixture.memory.read8(destination + i, MemoryPrivilege::Kernel) == i + 1U);
+
+    auto moved = invoke_catalog(fixture, registry, 0xCAE9ACE6U, "SceLibKernel",
+                                0x736753C8U, {source + 2U, source, 6U, 0U});
+    CHECK(moved.first);
+    const std::array<std::uint8_t, 8U> expected{{1U, 2U, 1U, 2U, 3U, 4U, 5U, 6U}};
+    for (std::uint32_t i = 0U; i < expected.size(); ++i)
+        CHECK(fixture.memory.read8(source + i, MemoryPrivilege::Kernel) == expected[i]);
+
+    auto filled = invoke_catalog(fixture, registry, 0xCAE9ACE6U, "SceLibKernel",
+                                 0x632980D7U, {destination, 0x1ABU, 4U, 0U});
+    CHECK(filled.first);
+    CHECK(filled.second == destination);
+    for (std::uint32_t i = 0U; i < 4U; ++i)
+        CHECK(fixture.memory.read8(destination + i, MemoryPrivilege::Kernel) == 0xABU);
+
+    auto equal = invoke_catalog(fixture, registry, 0xCAE9ACE6U, "SceLibKernel",
+                                0x9CC2BFDFU, {source, source, 8U, 0U});
+    CHECK(equal.first);
+    CHECK(equal.second == 0U);
+    auto different = invoke_catalog(fixture, registry, 0xCAE9ACE6U, "SceLibKernel",
+                                    0x9CC2BFDFU, {source, destination, 4U, 0U});
+    CHECK(different.first);
+    CHECK(static_cast<std::int32_t>(different.second) < 0);
+}
+
+void verified_catalog_rejects_unmapped_memory_and_unknown_firmware() {
+    Fixture fixture;
+    SceHleRegistry registry;
+    const auto unsupported = SceSystemModuleProvider::install_verified_catalog("3.65", registry);
+    CHECK(unsupported.error == SceSystemProviderError::UnsupportedFirmware);
+    CHECK(registry.function_count() == 0U);
+    CHECK(SceSystemModuleProvider::install_verified_catalog("3.60", registry));
+
+    constexpr std::uint32_t source = va + 0x600U;
+    constexpr std::uint32_t destination = va + 0x3FFCU;
+    fixture.memory.write32(source, 0xAABBCCDDU, MemoryPrivilege::Kernel);
+    const auto failed = invoke_catalog(fixture, registry, 0xCAE9ACE6U, "SceLibKernel",
+                                       0x14E9DBD7U, {destination, source, 8U, 0U});
+    CHECK(failed.first.error == HleDispatchError::HandlerFailure);
+    CHECK(fixture.memory.read32(destination, MemoryPrivilege::Kernel) == 0U);
+}
+
 }
 int main(){
  const std::vector<std::pair<const char*,void(*)()>> tests{
@@ -116,7 +221,10 @@ int main(){
   {"callback failure atomicity",callback_failure_does_not_commit_staged_return},
   {"banked User SP argument",stack_argument_reads_banked_user_sp},
   {"stack argument index overflow",stack_argument_index_overflow_is_rejected},
-  {"successful 64-bit return R0/R1",successful_64bit_result_is_returned_in_r0_r1}
+  {"successful 64-bit return R0/R1",successful_64bit_result_is_returned_in_r0_r1},
+  {"verified HLE catalog installation and idempotence",verified_catalog_installs_idempotently_and_dispatches_context_services},
+  {"verified HLE guest memory services",verified_catalog_memory_services_validate_and_preserve_guest_semantics},
+  {"verified HLE memory validation and firmware gate",verified_catalog_rejects_unmapped_memory_and_unknown_firmware}
  };
  unsigned passed=0;for(const auto& [name,test]:tests){try{test();++passed;std::cout<<"[PASS] "<<name<<'\n';}
  catch(const std::exception& e){std::cerr<<"[FAIL] "<<name<<": "<<e.what()<<'\n';return 1;}}
