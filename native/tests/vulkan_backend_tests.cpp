@@ -1,6 +1,7 @@
 #include "vitabru/gxm/vulkan_backend.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -51,6 +52,10 @@ void backend_rejects_missing_borrowed_device_handles() {
 }
 
 void vulkan_driver_executes_offscreen_clear_scene_when_available() {
+    if (std::getenv("VITABRU_SKIP_VULKAN_DRIVER_SMOKE") != nullptr) {
+        std::cout << "[SKIP] Vulkan loader/driver smoke test disabled for sanitizer run\\n";
+        return;
+    }
     VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     application.pApplicationName = "VitaBru Vulkan backend tests";
     application.applicationVersion = 1U;
