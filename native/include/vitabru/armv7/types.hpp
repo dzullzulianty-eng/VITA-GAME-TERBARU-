@@ -31,6 +31,8 @@ struct CpuConfig {
     std::uint32_t vector_base{0};
     bool strict_alignment{false};
     bool enable_thumb{true};
+    // Feature availability only; CPACR access control remains unimplemented until CP15.
+    bool enable_vfp{true};
 };
 
 namespace cpsr {

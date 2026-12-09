@@ -1,6 +1,7 @@
 #include "vitabru/armv7/cpu.hpp"
 #include "vitabru/armv7/memory.hpp"
 
+#include <bit>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -413,6 +414,286 @@ void test_thumb2_blx_aligns_pc_relative_base() {
     REQUIRE(!cpu.thumb_state());
     REQUIRE(cpu.register_value(14U) == 0x107U);
 }
+void test_vfp_d16_register_aliases_and_reset() {
+    AddressSpace memory; map_ram(memory);
+    Armv7Cpu cpu(memory);
+    REQUIRE(cpu.fpscr_value() == 0U);
+    REQUIRE(cpu.fpexc_value() == 0U);
+    for (unsigned index = 0U; index < 32U; ++index)
+        REQUIRE(cpu.vfp_single_register(index) == 0U);
+    cpu.set_vfp_single_register(0U, 0x11223344U);
+    cpu.set_vfp_single_register(1U, 0x55667788U);
+    REQUIRE(cpu.vfp_double_register(0U) == 0x5566778811223344ULL);
+    cpu.set_vfp_double_register(15U, 0xFFEEDDCCBBAA9988ULL);
+    REQUIRE(cpu.vfp_single_register(30U) == 0xBBAA9988U);
+    REQUIRE(cpu.vfp_single_register(31U) == 0xFFEEDDCCU);
+    bool single_range_rejected = false;
+    bool double_range_rejected = false;
+    try { (void)cpu.vfp_single_register(32U); } catch (const std::out_of_range&) { single_range_rejected = true; }
+    try { (void)cpu.vfp_double_register(16U); } catch (const std::out_of_range&) { double_range_rejected = true; }
+    REQUIRE(single_range_rejected);
+    REQUIRE(double_range_rejected);
+    cpu.reset();
+    REQUIRE(cpu.vfp_single_register(0U) == 0U);
+    REQUIRE(cpu.vfp_double_register(15U) == 0U);
+    REQUIRE(cpu.fpscr_value() == 0U);
+    REQUIRE(cpu.fpexc_value() == 0U);
+}
+void test_vfp_fpexc_enable_and_feature_gate() {
+    {
+        AddressSpace memory; map_ram(memory);
+        put_arm(memory, 0U, 0xEE300A81U); // VADD.F32 s0,s1,s2
+        Armv7Cpu cpu(memory);
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(1.0F));
+        cpu.set_vfp_single_register(2U, std::bit_cast<std::uint32_t>(2.0F));
+        const StepResult disabled = cpu.step();
+        REQUIRE(disabled.status == StepStatus::ExceptionTaken);
+        REQUIRE(disabled.exception == CpuException::UndefinedInstruction);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_arm(memory, 0U, 0xEEE80A10U); // VMSR FPEXC,r0
+        put_arm(memory, 4U, 0xEE300A81U); // VADD.F32 s0,s1,s2
+        Armv7Cpu cpu(memory);
+        cpu.set_register(0U, 1U << 30U);
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(1.0F));
+        cpu.set_vfp_single_register(2U, std::bit_cast<std::uint32_t>(2.0F));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE((cpu.fpexc_value() & (1U << 30U)) != 0U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<float>(cpu.vfp_single_register(0U)) == 3.0F);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_arm(memory, 0U, 0xEE300A81U);
+        CpuConfig config; config.enable_vfp = false;
+        Armv7Cpu cpu(memory, config);
+        bool rejected = false;
+        try { cpu.set_fpexc_enabled(true); } catch (const std::logic_error&) { rejected = true; }
+        REQUIRE(rejected);
+        REQUIRE(cpu.step().status == StepStatus::ExceptionTaken);
+    }
+}
+void test_vfp_fpscr_requires_fpexc_enable_and_preserves_control_fields() {
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEF10A10U); // VMRS r0,FPSCR
+        Armv7Cpu cpu(memory);
+        const StepResult disabled = cpu.step();
+        REQUIRE(disabled.status == StepStatus::ExceptionTaken);
+        REQUIRE(disabled.exception == CpuException::UndefinedInstruction);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEE10A10U); // VMSR FPSCR,r0
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        const std::uint32_t control = cpsr::N | cpsr::C | (1U << 27U) |
+                                      (1U << 25U) | (1U << 24U) | (2U << 22U) |
+                                      (3U << 16U) | 0x9F9FU;
+        cpu.set_register(0U, control);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.fpscr_value() == control);
+    }
+}
+void test_vfp_f32_f64_conversions() {
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEB70AE0U); // VCVT.F64.F32 d0,s1
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(1.25F));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<double>(cpu.vfp_double_register(0U)) == 1.25);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEB70BC1U); // VCVT.F32.F64 s0,d1
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_double_register(1U, std::bit_cast<std::uint64_t>(-3.5));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<float>(cpu.vfp_single_register(0U)) == -3.5F);
+    }
+}
+void test_vfp_single_and_double_arithmetic() {
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEE300A81U); // VADD.F32 s0,s1,s2
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(1.25F));
+        cpu.set_vfp_single_register(2U, std::bit_cast<std::uint32_t>(2.5F));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<float>(cpu.vfp_single_register(0U)) == 3.75F);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEE310B02U); // VADD.F64 d0,d1,d2
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_double_register(1U, std::bit_cast<std::uint64_t>(1.5));
+        cpu.set_vfp_double_register(2U, std::bit_cast<std::uint64_t>(2.25));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<double>(cpu.vfp_double_register(0U)) == 3.75);
+    }
+    const std::pair<std::uint32_t, float> single_cases[]{
+        {0xEE300AC1U, 1.0F}, // VSUB.F32 s0,s1,s2
+        {0xEE200A81U, 6.0F}, // VMUL.F32 s0,s1,s2
+        {0xEE800A81U, 2.0F}  // VDIV.F32 s0,s1,s2
+    };
+    const float lhs[]{5.0F, 2.0F, 8.0F};
+    const float rhs[]{4.0F, 3.0F, 4.0F};
+    for (unsigned i = 0U; i < 3U; ++i) {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, single_cases[i].first);
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(lhs[i]));
+        cpu.set_vfp_single_register(2U, std::bit_cast<std::uint32_t>(rhs[i]));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<float>(cpu.vfp_single_register(0U)) == single_cases[i].second);
+    }
+}
+void test_vfp_unary_compare_and_fpscr_flags() {
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEB00AE0U); // VABS.F32 s0,s1
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(-3.5F));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<float>(cpu.vfp_single_register(0U)) == 3.5F);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEB10A60U); // VNEG.F32 s0,s1
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(3.5F));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<float>(cpu.vfp_single_register(0U)) == -3.5F);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEB10AE0U); // VSQRT.F32 s0,s1
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(9.0F));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(std::bit_cast<float>(cpu.vfp_single_register(0U)) == 3.0F);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEB40A60U); // VCMP.F32 s0,s1
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_single_register(0U, std::bit_cast<std::uint32_t>(2.0F));
+        cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(1.0F));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE((cpu.fpscr_value() & cpsr::NZCV) == cpsr::C);
+    }
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xEEB40AE0U); // VCMPE.F32 s0,s1
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_vfp_single_register(0U, 0x7FC00000U); // quiet NaN
+        cpu.set_vfp_single_register(1U, 0U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE((cpu.fpscr_value() & cpsr::NZCV) == (cpsr::C | cpsr::V));
+        REQUIRE((cpu.fpscr_value() & 1U) != 0U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_arm(memory, 0U, 0xEEE80A10U); // VMSR FPEXC,r0
+        put_arm(memory, 4U, 0xEEE10A10U); // VMSR FPSCR,r1
+        put_arm(memory, 8U, 0xEEF12A10U); // VMRS r2,FPSCR
+        put_arm(memory, 12U, 0xEEF1FA10U); // VMRS APSR_nzcv,FPSCR
+
+        Armv7Cpu cpu(memory);
+        cpu.set_register(0U, 1U << 30U);
+        cpu.set_register(1U, cpsr::N | cpsr::C | (1U << 24U));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.fpscr_value() == (cpsr::N | cpsr::C | (1U << 24U)));
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(2U) == cpu.fpscr_value());
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE((cpu.cpsr_value() & cpsr::NZCV) == (cpsr::N | cpsr::C));
+    }
+}
+void test_vfp_fpscr_rounding_mode_is_applied() {
+    AddressSpace memory; map_ram(memory);
+    put_arm(memory, 0U, 0xEEE10A10U); // VMSR FPSCR,r0
+    put_arm(memory, 4U, 0xEE800A81U); // VDIV.F32 s0,s1,s2
+    Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+    cpu.set_register(0U, 2U << 22U); // round toward minus infinity
+    cpu.set_vfp_single_register(1U, std::bit_cast<std::uint32_t>(1.0F));
+    cpu.set_vfp_single_register(2U, std::bit_cast<std::uint32_t>(3.0F));
+    REQUIRE(cpu.step().status == StepStatus::Executed);
+    REQUIRE((cpu.fpscr_value() & (3U << 22U)) == (2U << 22U));
+    REQUIRE(cpu.step().status == StepStatus::Executed);
+    REQUIRE(cpu.vfp_single_register(0U) == 0x3EAAAAAAU);
+    REQUIRE((cpu.fpscr_value() & (1U << 4U)) != 0U); // IXC cumulative status
+}
+
+void test_vfp_core_register_transfer_and_memory() {
+    {
+        AddressSpace memory; map_ram(memory);
+        put_arm(memory, 0U, 0xEE000A10U); // VMOV s0,r0
+        put_arm(memory, 4U, 0xEE101A10U); // VMOV r1,s0
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_register(0U, 0xA5C35A3CU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.vfp_single_register(0U) == 0xA5C35A3CU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(1U) == 0xA5C35A3CU);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_arm(memory, 0U, 0xEE000A90U); // VMOV s1,r0 (extension low bit in opcode[7])
+        put_arm(memory, 4U, 0xEE102A90U); // VMOV r2,s1
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_register(0U, 0xC001D00DU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.vfp_single_register(1U) == 0xC001D00DU);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.register_value(2U) == 0xC001D00DU);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_arm(memory, 0U, 0xED910A01U); // VLDR s0,[r1,#4]
+        put_arm(memory, 4U, 0xED810A02U); // VSTR s0,[r1,#8]
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_register(1U, 0x200U);
+        memory.write32(0x204U, 0x3F800000U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.vfp_single_register(0U) == 0x3F800000U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(memory.read32(0x208U) == 0x3F800000U);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_arm(memory, 0U, 0xED910B01U); // VLDR d0,[r1,#4]
+        put_arm(memory, 4U, 0xED810B02U); // VSTR d0,[r1,#8]
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true);
+        cpu.set_register(1U, 0x200U);
+        memory.write32(0x204U, 0x89ABCDEFU);
+        memory.write32(0x208U, 0x01234567U);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(cpu.vfp_double_register(0U) == 0x0123456789ABCDEFULL);
+        REQUIRE(cpu.step().status == StepStatus::Executed);
+        REQUIRE(memory.read32(0x208U) == 0x89ABCDEFU);
+        REQUIRE(memory.read32(0x20CU) == 0x01234567U);
+    }
+}
+void test_vfp_scalar_memory_rejects_postindex_and_writeback() {
+    for (const std::uint32_t opcode : {0xEC910A01U, 0xEDB10A01U}) {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, opcode);
+        Armv7Cpu cpu(memory); cpu.set_fpexc_enabled(true); cpu.set_register(1U, 0x200U);
+        const StepResult result = cpu.step();
+        REQUIRE(result.status == StepStatus::ExceptionTaken);
+        REQUIRE(result.exception == CpuException::UndefinedInstruction);
+    }
+}
+
+void test_vfp_strict_alignment_and_unimplemented_thumb_gate() {
+    {
+        AddressSpace memory; map_ram(memory); put_arm(memory, 0U, 0xED910A00U);
+        CpuConfig config; config.strict_alignment = true;
+        Armv7Cpu cpu(memory, config); cpu.set_fpexc_enabled(true); cpu.set_register(1U, 0x201U);
+        const StepResult result = cpu.step();
+        REQUIRE(result.status == StepStatus::ExceptionTaken);
+        REQUIRE(result.exception == CpuException::DataAbort);
+    }
+    {
+        AddressSpace memory; map_ram(memory);
+        put_thumb32(memory, 0x100U, 0xEE30U, 0x0A81U); // VFP Thumb-2 remains outside CPU-C.
+        Armv7Cpu cpu(memory); cpu.reset(0x100U, true); cpu.set_fpexc_enabled(true);
+        const StepResult result = cpu.step();
+        REQUIRE(result.status == StepStatus::ExceptionTaken);
+        REQUIRE(result.exception == CpuException::UndefinedInstruction);
+        REQUIRE(result.instruction_size == 4U);
+    }
+}
 void test_memory_permissions_and_overlap() {
     AddressSpace memory; memory.map(0x1000U,0x100U,AddressSpace::ReadExecute);
     REQUIRE(memory.is_mapped(0x1000U,MemoryAccess::Read)); REQUIRE(memory.is_mapped(0x1000U,MemoryAccess::Execute));
@@ -438,6 +719,16 @@ int main() {
         {"SVC and exception return",test_svc_and_exception_return},
         {"Thumb IT block",test_thumb_it_block_conditions_and_flags},
         {"strict alignment and address wrap",test_strict_alignment_and_address_wrap},
+        {"VFP D16 register aliases and reset",test_vfp_d16_register_aliases_and_reset},
+        {"VFP FPEXC enable and feature gate",test_vfp_fpexc_enable_and_feature_gate},
+        {"VFP FPSCR FPEXC gate and control fields",test_vfp_fpscr_requires_fpexc_enable_and_preserves_control_fields},
+        {"VFP F32/F64 conversions",test_vfp_f32_f64_conversions},
+        {"VFP single and double arithmetic",test_vfp_single_and_double_arithmetic},
+        {"VFP unary, compare and FPSCR flags",test_vfp_unary_compare_and_fpscr_flags},
+        {"VFP FPSCR rounding mode",test_vfp_fpscr_rounding_mode_is_applied},
+        {"VFP core transfer and memory",test_vfp_core_register_transfer_and_memory},
+        {"VFP strict alignment and Thumb gate",test_vfp_strict_alignment_and_unimplemented_thumb_gate},
+        {"VFP scalar memory rejects post-index/writeback",test_vfp_scalar_memory_rejects_postindex_and_writeback},
         {"ARMv7 long multiply family",test_armv7_long_multiply_family},
         {"ARMv7 CLZ, reverse and extend",test_armv7_clz_reverse_and_extend},
         {"Thumb extend and reverse 16-bit",test_thumb_extend_and_reverse_16bit},

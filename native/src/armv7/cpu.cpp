@@ -22,6 +22,7 @@ void Armv7Cpu::reset(std::uint32_t entry_point, bool thumb) noexcept {
     user_r8_r12_.fill(0U); fiq_r8_r12_.fill(0U); user_sp_lr_.fill(0U);
     fiq_sp_lr_.fill(0U); irq_sp_lr_.fill(0U); supervisor_sp_lr_.fill(0U);
     abort_sp_lr_.fill(0U); undefined_sp_lr_.fill(0U); spsr_.fill(0U);
+    vfp_s_registers_.fill(0U); fpscr_ = 0U; fpexc_ = 0U;
     clear_pending_interrupts(); instruction_count_ = 0U; halted_ = false;
 }
 std::uint32_t Armv7Cpu::register_value(unsigned index) const {
@@ -38,6 +39,37 @@ void Armv7Cpu::set_register(unsigned index, std::uint32_t value) {
     if (index > 15U) throw std::out_of_range("ARM register index must be between r0 and r15");
     if (index == 15U) { write_pc(value); return; }
     registers_[index] = value;
+}
+std::uint32_t Armv7Cpu::vfp_single_register(unsigned index) const {
+    if (index >= vfp_s_registers_.size())
+        throw std::out_of_range("VFP single register index must be between S0 and S31");
+    return vfp_s_registers_[index];
+}
+std::uint64_t Armv7Cpu::vfp_double_register(unsigned index) const {
+    if (index >= 16U)
+        throw std::out_of_range("VFP double register index must be between D0 and D15");
+    return static_cast<std::uint64_t>(vfp_s_registers_[index * 2U]) |
+           (static_cast<std::uint64_t>(vfp_s_registers_[index * 2U + 1U]) << 32U);
+}
+void Armv7Cpu::set_vfp_single_register(unsigned index, std::uint32_t value) {
+    if (index >= vfp_s_registers_.size())
+        throw std::out_of_range("VFP single register index must be between S0 and S31");
+    vfp_s_registers_[index] = value;
+}
+void Armv7Cpu::set_vfp_double_register(unsigned index, std::uint64_t value) {
+    if (index >= 16U)
+        throw std::out_of_range("VFP double register index must be between D0 and D15");
+    vfp_s_registers_[index * 2U] = static_cast<std::uint32_t>(value);
+    vfp_s_registers_[index * 2U + 1U] = static_cast<std::uint32_t>(value >> 32U);
+}
+void Armv7Cpu::set_fpexc_enabled(bool enabled) {
+    if (mode() == CpuMode::User)
+        throw std::logic_error("FPEXC.EN can only be configured from a privileged CPU mode");
+    if (enabled && !config_.enable_vfp)
+        throw std::logic_error("VFP is not implemented in this CPU configuration");
+    constexpr std::uint32_t kFpexcEnable = 1U << 30U;
+    if (enabled) fpexc_ |= kFpexcEnable;
+    else fpexc_ &= ~kFpexcEnable;
 }
 void Armv7Cpu::set_cpsr_value(std::uint32_t value) {
     const auto next_mode = decode_mode(value);
