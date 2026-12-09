@@ -73,7 +73,7 @@ struct VulkanDeviceContext {
 struct VulkanBackendConfig {
     float render_scale{0.75F};
     std::uint64_t maximum_internal_pixels{1024ULL * 1024ULL};
-    std::uint64_t maximum_vertex_upload_bytes_per_draw{8ULL * 1024ULL * 1024ULL};
+    std::uint64_t maximum_guest_upload_bytes_per_scene{8ULL * 1024ULL * 1024ULL};
     std::uint32_t maximum_render_targets{64U};
 };
 
