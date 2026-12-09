@@ -282,6 +282,25 @@ void test_backend_create_scaled_target_register_pipeline_draw_and_present() {
     CHECK(backend.terminate()==Error::None);
 }
 
+void test_aggregate_internal_pixel_budget_bounds_multiple_targets() {
+    fake=FakeGlState{};
+    Gles3BackendConfig config;
+    config.maximum_internal_pixels=300000U;
+    Gles3Backend backend(fake_api(),config);
+    CHECK(backend.initialize({})==Error::None);
+    RenderTargetInfo info;info.width=960U;info.height=544U;
+    CHECK(backend.create_render_target(1U,info)==Error::None);
+    CHECK(backend.target_resolution(1U).width==720U);
+    CHECK(backend.stats().internal_pixels_allocated==293760U);
+    CHECK(backend.create_render_target(2U,info)==Error::OutOfMemory);
+    CHECK(backend.stats().internal_pixels_allocated==293760U);
+    CHECK(backend.destroy_render_target(1U)==Error::None);
+    CHECK(backend.stats().internal_pixels_allocated==0U);
+    CHECK(backend.create_render_target(2U,info)==Error::None);
+    CHECK(backend.destroy_render_target(2U)==Error::None);
+    CHECK(backend.terminate()==Error::None);
+}
+
 void test_backend_rejects_untranslated_program_and_guest_surface_records() {
     fake=FakeGlState{};
     GuestFixture guest;
@@ -399,6 +418,7 @@ int main() {
         {"0.75 scale resolution and mobile pixel budget",test_resolution_scale_and_memory_budget},
         {"GLES dispatch and GLES 3 context requirement",test_gles_dispatch_validation_and_device_requirement},
         {"scaled target, translated pipeline, indexed draw and present",test_backend_create_scaled_target_register_pipeline_draw_and_present},
+        {"aggregate internal pixel budget across render targets",test_aggregate_internal_pixel_budget_bounds_multiple_targets},
         {"untranslated guest shader and unknown surface rejection",test_backend_rejects_untranslated_program_and_guest_surface_records},
         {"vertex layout and User memory validation",test_backend_validates_vertex_layout_and_user_memory},
         {"GL thread ownership and safe render-scale changes",test_backend_rejects_non_owner_thread_and_scale_change_with_live_target},

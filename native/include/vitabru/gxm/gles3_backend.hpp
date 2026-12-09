@@ -169,6 +169,7 @@ struct Gles3BackendStats {
     std::uint64_t uploaded_vertex_bytes{};
     std::uint64_t uploaded_index_bytes{};
     std::uint64_t presented_frames{};
+    std::uint64_t internal_pixels_allocated{};
     std::uint32_t maximum_texture_size{};
 };
 
@@ -247,6 +248,7 @@ private:
     bool initialized_{false};
     gl::Int maximum_texture_size_{};
     gl::Int maximum_vertex_attributes_{};
+    std::uint64_t internal_pixels_allocated_{};
     gl::UInt present_program_{};
     gl::Int present_sampler_location_{-1};
     gl::UInt present_vertex_array_{};

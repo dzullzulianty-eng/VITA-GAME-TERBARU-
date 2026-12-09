@@ -454,6 +454,8 @@ void Gles3Backend::destroy_gl_resources() noexcept {
     }
     targets_.clear();
     contexts_.clear();
+    internal_pixels_allocated_ = 0U;
+    stats_.internal_pixels_allocated = 0U;
 
     for (auto& [key, program] : programs_) {
         (void)key;
@@ -613,6 +615,14 @@ Error Gles3Backend::create_render_target(std::uint32_t handle,
     if (target.resolution.width == 0U || target.resolution.height == 0U)
         return fail(Error::InvalidValue, "Could not calculate a valid scaled render-target size");
 
+    const std::uint64_t requested_pixels =
+        static_cast<std::uint64_t>(target.resolution.width) * target.resolution.height;
+    if (requested_pixels > config_.maximum_internal_pixels -
+            std::min(internal_pixels_allocated_, config_.maximum_internal_pixels)) {
+        return fail(Error::OutOfMemory,
+            "Active scaled render targets would exceed the aggregate internal-pixel budget");
+    }
+
     api_.gen_framebuffers(1, &target.framebuffer);
     api_.gen_textures(1, &target.color_texture);
     api_.gen_renderbuffers(1, &target.depth_stencil_buffer);
@@ -670,6 +680,8 @@ Error Gles3Backend::create_render_target(std::uint32_t handle,
             return clear_status;
         }
         targets_.emplace(handle, target);
+        internal_pixels_allocated_ += requested_pixels;
+        stats_.internal_pixels_allocated = internal_pixels_allocated_;
         return Error::None;
     } catch (const std::bad_alloc&) {
         destroy_target(target);
@@ -686,8 +698,12 @@ Error Gles3Backend::destroy_render_target(std::uint32_t handle) noexcept {
     if (!on_gl_thread()) return fail(Error::ResourceBusy, "Render-target destruction must run on the EGL context thread");
     const auto found = targets_.find(handle);
     if (found == targets_.end()) return fail(Error::InvalidHandle, "Unknown GLES render target");
+    const std::uint64_t released_pixels =
+        static_cast<std::uint64_t>(found->second.resolution.width) * found->second.resolution.height;
     destroy_target(found->second);
     targets_.erase(found);
+    internal_pixels_allocated_ -= std::min(internal_pixels_allocated_, released_pixels);
+    stats_.internal_pixels_allocated = internal_pixels_allocated_;
     return Error::None;
 }
 
