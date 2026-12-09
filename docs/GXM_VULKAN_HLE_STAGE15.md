@@ -35,7 +35,7 @@ This is a real off-screen Vulkan draw/clear backend, but not yet a complete Vita
 5. GXM sync-object and display-queue semantics, notification ordering and asynchronous frame pacing.
 6. Android Vulkan instance/device/surface/swapchain lifecycle, image acquisition, JNI/UI integration and an APK.
 
-No Android phone/Helio benchmark has been performed by the CI build. The native Vulkan test uses an installed Vulkan driver where available and may skip the physical-device smoke test when no driver is available. Neither compile success nor an off-screen clear test proves commercial-game compatibility.
+No Android phone/Helio benchmark has been performed by the CI build. The native Vulkan test uses an installed Vulkan driver where available and may skip the physical-device smoke test when no driver is available. The sanitizer job skips only that external loader/driver enumeration step because the Mesa/Vulkan loader retains a small process-global allocation; the backend is still exercised by the regular native Vulkan smoke test. Neither compile success nor an off-screen clear test proves commercial-game compatibility.
 
 ## Verified HLE catalog expansion
 
