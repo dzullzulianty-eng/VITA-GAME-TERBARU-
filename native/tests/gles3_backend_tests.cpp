@@ -370,8 +370,9 @@ void test_gl_error_is_not_discarded_during_target_creation() {
     RenderTargetInfo info;info.width=960U;info.height=544U;
     fake.error=0x0502U;
     CHECK(backend.create_render_target(3U,info)==Error::BackendFailure);
+    const std::string diagnostic=backend.last_error();
+    CHECK(diagnostic.find("0x502")!=std::string::npos);
     CHECK(backend.destroy_render_target(3U)==Error::InvalidHandle);
-    CHECK(backend.last_error().find("0x502")!=std::string::npos);
     CHECK(backend.terminate()==Error::None);
 }
 
