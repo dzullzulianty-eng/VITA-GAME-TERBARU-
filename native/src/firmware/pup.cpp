@@ -25,11 +25,6 @@ constexpr std::uint16_t kSceTypeSpkg = 3U;
 constexpr std::uint32_t kMaximumEntryCount = 4096U;
 constexpr std::uint64_t kBootSectorSize = 512U;
 
-[[nodiscard]] std::uint16_t read_u16_le(const std::array<std::uint8_t, 0x80U>& b,
-                                        std::size_t o) noexcept {
-    return static_cast<std::uint16_t>(b[o]) |
-        static_cast<std::uint16_t>(static_cast<std::uint16_t>(b[o + 1U]) << 8U);
-}
 [[nodiscard]] std::uint32_t read_u32_le(const std::array<std::uint8_t, 0x80U>& b,
                                         std::size_t o) noexcept {
     return static_cast<std::uint32_t>(b[o]) |
@@ -50,13 +45,6 @@ constexpr std::uint64_t kBootSectorSize = 512U;
     for (unsigned i = 0U; i < 8U; ++i)
         value |= static_cast<std::uint64_t>(b[o + i]) << (i * 8U);
     return value;
-}
-[[nodiscard]] std::uint32_t read_u32_le(const std::array<std::uint8_t, 0x80U>& b,
-                                        std::size_t o, int) noexcept {
-    return static_cast<std::uint32_t>(b[o]) |
-        (static_cast<std::uint32_t>(b[o + 1U]) << 8U) |
-        (static_cast<std::uint32_t>(b[o + 2U]) << 16U) |
-        (static_cast<std::uint32_t>(b[o + 3U]) << 24U);
 }
 [[nodiscard]] std::uint64_t read_u64_le(const std::array<std::uint8_t, 0x80U>& b,
                                         std::size_t o) noexcept {
