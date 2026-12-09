@@ -139,16 +139,23 @@ public:
 
     bool decode_partition_chunk(const std::filesystem::path&,
                                 const PupPartition& partition,
-                                std::vector<std::uint8_t>& plaintext,
+                                std::ostream& plaintext,
+                                std::uint64_t maximum_output_size,
                                 std::string& error_message) const override {
         if (fail || partition.type_id == fail_type) {
             error_message = "synthetic decoder failure";
             return false;
         }
-        plaintext = partition.type_id == 0x18U ? make_exfat_image() : make_fat_image();
-        if (partition.type_id == invalid_type)
-            plaintext.assign(2048U, 0U);
-        return true;
+        const auto bytes = partition.type_id == 0x18U ? make_exfat_image() : make_fat_image();
+        const auto output_bytes = partition.type_id == invalid_type
+            ? std::vector<std::uint8_t>(2048U, 0U) : bytes;
+        if (output_bytes.size() > maximum_output_size) {
+            error_message = "synthetic output exceeds supplied limit";
+            return false;
+        }
+        plaintext.write(reinterpret_cast<const char*>(output_bytes.data()),
+                        static_cast<std::streamsize>(output_bytes.size()));
+        return plaintext.good();
     }
 };
 

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <vector>
@@ -127,7 +128,8 @@ public:
     [[nodiscard]] virtual bool decode_partition_chunk(
         const std::filesystem::path& pup_path,
         const PupPartition& partition,
-        std::vector<std::uint8_t>& plaintext,
+        std::ostream& plaintext,
+        std::uint64_t maximum_output_size,
         std::string& error_message) const = 0;
 };
 

@@ -7,6 +7,8 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <ostream>
+#include <streambuf>
 #include <sstream>
 #include <system_error>
 #include <utility>
@@ -138,58 +140,125 @@ constexpr std::uint64_t kBootSectorSize = 512U;
     }
     return true;
 }
-[[nodiscard]] bool read_image_u16(const std::vector<std::uint8_t>& bytes,
+using BootSector = std::array<std::uint8_t, 512U>;
+
+[[nodiscard]] bool read_image_u16(const BootSector& bytes,
                                   std::size_t offset, std::uint16_t& value) noexcept {
     if (offset > bytes.size() || bytes.size() - offset < 2U) return false;
     value = static_cast<std::uint16_t>(bytes[offset]) |
         static_cast<std::uint16_t>(static_cast<std::uint16_t>(bytes[offset + 1U]) << 8U);
     return true;
 }
-[[nodiscard]] std::uint32_t read_image_u32(const std::vector<std::uint8_t>& b,
-                                           std::size_t o) noexcept {
-    return static_cast<std::uint32_t>(b[o]) |
-        (static_cast<std::uint32_t>(b[o + 1U]) << 8U) |
-        (static_cast<std::uint32_t>(b[o + 2U]) << 16U) |
-        (static_cast<std::uint32_t>(b[o + 3U]) << 24U);
+[[nodiscard]] std::uint32_t read_image_u32(const BootSector& bytes,
+                                           std::size_t offset) noexcept {
+    return static_cast<std::uint32_t>(bytes[offset]) |
+        (static_cast<std::uint32_t>(bytes[offset + 1U]) << 8U) |
+        (static_cast<std::uint32_t>(bytes[offset + 2U]) << 16U) |
+        (static_cast<std::uint32_t>(bytes[offset + 3U]) << 24U);
 }
-[[nodiscard]] bool has_boot_signature(const std::vector<std::uint8_t>& b) noexcept {
-    return b.size() >= kBootSectorSize && b[510U] == 0x55U && b[511U] == 0xAAU;
+[[nodiscard]] bool has_boot_signature(const BootSector& bytes) noexcept {
+    return bytes[510U] == 0x55U && bytes[511U] == 0xAAU;
 }
-[[nodiscard]] bool verify_exfat_image(const std::vector<std::uint8_t>& b) noexcept {
-    if (!has_boot_signature(b)) return false;
+[[nodiscard]] bool verify_exfat_boot_sector(const BootSector& bytes) noexcept {
+    if (!has_boot_signature(bytes)) return false;
     constexpr std::array<std::uint8_t, 8U> oem{{'E','X','F','A','T',' ',' ',' '}};
-    if (!std::equal(oem.begin(), oem.end(), b.begin() + 3)) return false;
-    const std::uint8_t sector_shift = b[108U];
-    const std::uint8_t cluster_shift = b[109U];
-    const std::uint8_t fat_count = b[110U];
+    if (!std::equal(oem.begin(), oem.end(), bytes.begin() + 3)) return false;
+    const std::uint8_t sector_shift = bytes[108U];
+    const std::uint8_t cluster_shift = bytes[109U];
+    const std::uint8_t fat_count = bytes[110U];
     return sector_shift >= 9U && sector_shift <= 12U &&
         cluster_shift <= 25U && fat_count >= 1U && fat_count <= 2U &&
-        read_image_u32(b, 92U) > 0U && read_image_u32(b, 96U) >= 2U;
+        read_image_u32(bytes, 92U) > 0U && read_image_u32(bytes, 96U) >= 2U;
 }
-[[nodiscard]] bool verify_fat_image(const std::vector<std::uint8_t>& b) noexcept {
-    if (!has_boot_signature(b)) return false;
+[[nodiscard]] bool verify_fat_boot_sector(const BootSector& bytes) noexcept {
+    if (!has_boot_signature(bytes)) return false;
     std::uint16_t bps = 0U, reserved = 0U, total16 = 0U;
-    if (!read_image_u16(b, 11U, bps) || !read_image_u16(b, 14U, reserved) ||
-        !read_image_u16(b, 19U, total16))
+    if (!read_image_u16(bytes, 11U, bps) ||
+        !read_image_u16(bytes, 14U, reserved) ||
+        !read_image_u16(bytes, 19U, total16))
         return false;
-    const std::uint8_t spc = b[13U];
-    const std::uint8_t fats = b[16U];
-    const bool valid_bps = bps == 512U || bps == 1024U || bps == 2048U || bps == 4096U;
-    const bool valid_spc = spc != 0U && spc <= 128U && (spc & (spc - 1U)) == 0U;
-    const std::uint32_t total32 = read_image_u32(b, 32U);
-    return valid_bps && valid_spc && reserved > 0U && (fats == 1U || fats == 2U) &&
-        (total16 != 0U || total32 != 0U);
+    const std::uint8_t spc = bytes[13U];
+    const std::uint8_t fats = bytes[16U];
+    const bool valid_bps = bps == 512U || bps == 1024U ||
+        bps == 2048U || bps == 4096U;
+    const bool valid_spc = spc != 0U && spc <= 128U &&
+        (spc & (spc - 1U)) == 0U;
+    const std::uint32_t total32 = read_image_u32(bytes, 32U);
+    return valid_bps && valid_spc && reserved > 0U &&
+        (fats == 1U || fats == 2U) && (total16 != 0U || total32 != 0U);
 }
-[[nodiscard]] bool verify_partition_image(std::uint8_t type_id,
-                                          const std::vector<std::uint8_t>& bytes) noexcept {
-    return type_id == 0x18U ? verify_exfat_image(bytes) : verify_fat_image(bytes);
+[[nodiscard]] bool read_boot_sector(const std::filesystem::path& image_path,
+                                    BootSector& sector) {
+    std::error_code ec;
+    const std::uint64_t size = std::filesystem::file_size(image_path, ec);
+    if (ec || size < kBootSectorSize) return false;
+    std::ifstream input(image_path, std::ios::binary);
+    return input && static_cast<bool>(input.read(
+        reinterpret_cast<char*>(sector.data()),
+        static_cast<std::streamsize>(sector.size())));
 }
+[[nodiscard]] bool verify_partition_boot_sector(std::uint8_t type_id,
+                                                const BootSector& sector) noexcept {
+    return type_id == 0x18U
+        ? verify_exfat_boot_sector(sector)
+        : verify_fat_boot_sector(sector);
+}
+
 [[nodiscard]] std::string image_filename(std::uint8_t type_id) {
     return partition_name(type_id) + ".img";
 }
 [[nodiscard]] std::string timestamp_suffix() {
     return std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 }
+class BoundedOutputBuffer final : public std::streambuf {
+public:
+    BoundedOutputBuffer(std::streambuf* destination, std::uint64_t limit) noexcept
+        : destination_(destination), limit_(limit) {}
+
+    [[nodiscard]] std::uint64_t bytes_written() const noexcept { return written_; }
+    [[nodiscard]] bool exceeded_limit() const noexcept { return exceeded_limit_; }
+
+protected:
+    std::streamsize xsputn(const char* data, std::streamsize count) override {
+        if (count <= 0) return 0;
+        const std::uint64_t requested = static_cast<std::uint64_t>(count);
+        if (requested > limit_ - written_) {
+            exceeded_limit_ = true;
+            return 0;
+        }
+        const std::streamsize actual = destination_->sputn(data, count);
+        if (actual > 0) written_ += static_cast<std::uint64_t>(actual);
+        if (actual != count) exceeded_limit_ = true;
+        return actual;
+    }
+
+    int_type overflow(int_type character) override {
+        if (traits_type::eq_int_type(character, traits_type::eof()))
+            return traits_type::not_eof(character);
+        if (written_ >= limit_) {
+            exceeded_limit_ = true;
+            return traits_type::eof();
+        }
+        const int_type actual = destination_->sputc(traits_type::to_char_type(character));
+        if (traits_type::eq_int_type(actual, traits_type::eof())) {
+            exceeded_limit_ = true;
+            return traits_type::eof();
+        }
+        ++written_;
+        return actual;
+    }
+
+    int sync() override {
+        return destination_->pubsync();
+    }
+
+private:
+    std::streambuf* destination_{};
+    std::uint64_t limit_{};
+    std::uint64_t written_{};
+    bool exceeded_limit_{false};
+};
+
 [[nodiscard]] bool write_text_file(const std::filesystem::path& path, const std::string& value) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output) return false;
@@ -605,33 +674,15 @@ FirmwareInstallResult PupFirmwareInstaller::install(
             continue;
         }
 
-        std::vector<std::uint8_t> plaintext;
-        std::string decode_error;
-        bool decoded = false;
-        try {
-            decoded = decoder.decode_partition_chunk(pup_path, partition, plaintext, decode_error);
-        } catch (const std::exception& exception) {
-            decode_error = exception.what();
-        } catch (...) {
-            decode_error = "Decoder raised an unknown exception";
-        }
-        if (!decoded || plaintext.empty()) {
-            std::filesystem::remove_all(stage_directory, ec);
-            result.error = PupError::DecodeFailure;
-            result.message = failure_message(result.error);
-            if (!decode_error.empty()) result.message += ": " + decode_error;
-            return result;
-        }
-
         const std::uint64_t current_size = accumulated_sizes[partition.type_id];
-        if (current_size > config_.maximum_partition_size ||
-            plaintext.size() > config_.maximum_partition_size - current_size) {
+        if (current_size > config_.maximum_partition_size) {
             std::filesystem::remove_all(stage_directory, ec);
             result.error = PupError::PartitionImageTooLarge;
             result.message = failure_message(result.error);
             return result;
         }
-
+        const std::uint64_t remaining_size =
+            config_.maximum_partition_size - current_size;
         const auto image_path = stage_directory / image_filename(partition.type_id);
         const auto mode = current_size == 0U ? std::ios::trunc : std::ios::app;
         std::ofstream output(image_path, std::ios::binary | mode);
@@ -641,16 +692,43 @@ FirmwareInstallResult PupFirmwareInstaller::install(
             result.message = failure_message(result.error);
             return result;
         }
-        output.write(reinterpret_cast<const char*>(plaintext.data()),
-                     static_cast<std::streamsize>(plaintext.size()));
+
+        BoundedOutputBuffer output_buffer(output.rdbuf(), remaining_size);
+        std::ostream decoded_stream(&output_buffer);
+        std::string decode_error;
+        bool decoded = false;
+        try {
+            decoded = decoder.decode_partition_chunk(
+                pup_path, partition, decoded_stream, remaining_size, decode_error);
+        } catch (const std::exception& exception) {
+            decode_error = exception.what();
+        } catch (...) {
+            decode_error = "Decoder raised an unknown exception";
+        }
+        decoded_stream.flush();
         output.flush();
+
+        const std::uint64_t fragment_size = output_buffer.bytes_written();
+        if (output_buffer.exceeded_limit()) {
+            std::filesystem::remove_all(stage_directory, ec);
+            result.error = PupError::PartitionImageTooLarge;
+            result.message = failure_message(result.error);
+            return result;
+        }
+        if (!decoded || !decoded_stream.good() || fragment_size == 0U) {
+            std::filesystem::remove_all(stage_directory, ec);
+            result.error = PupError::DecodeFailure;
+            result.message = failure_message(result.error);
+            if (!decode_error.empty()) result.message += ": " + decode_error;
+            return result;
+        }
         if (!output.good()) {
             std::filesystem::remove_all(stage_directory, ec);
             result.error = PupError::DestinationError;
             result.message = failure_message(result.error) + ": partition write failed";
             return result;
         }
-        accumulated_sizes[partition.type_id] = current_size + plaintext.size();
+        accumulated_sizes[partition.type_id] = current_size + fragment_size;
         staged_images[partition.type_id] = image_path;
     }
 
@@ -662,18 +740,9 @@ FirmwareInstallResult PupFirmwareInstaller::install(
     }
 
     for (const auto& [type_id, image_path] : staged_images) {
-        std::ifstream input(image_path, std::ios::binary);
-        const std::uint64_t image_size = accumulated_sizes[type_id];
-        if (!input || image_size > std::numeric_limits<std::size_t>::max() ||
-            image_size > static_cast<std::uint64_t>(std::numeric_limits<std::streamsize>::max())) {
-            std::filesystem::remove_all(stage_directory, ec);
-            result.error = PupError::PartitionImageTooLarge;
-            result.message = failure_message(result.error);
-            return result;
-        }
-        std::vector<std::uint8_t> image(static_cast<std::size_t>(image_size));
-        if (!input.read(reinterpret_cast<char*>(image.data()), static_cast<std::streamsize>(image.size())) ||
-            !verify_partition_image(type_id, image)) {
+        BootSector boot_sector{};
+        if (!read_boot_sector(image_path, boot_sector) ||
+            !verify_partition_boot_sector(type_id, boot_sector)) {
             std::filesystem::remove_all(stage_directory, ec);
             result.error = PupError::PartitionImageInvalid;
             result.message = failure_message(result.error) + ": " + image_filename(type_id);
