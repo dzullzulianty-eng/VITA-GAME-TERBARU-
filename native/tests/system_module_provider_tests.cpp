@@ -209,6 +209,11 @@ void verified_catalog_rejects_unmapped_memory_and_unknown_firmware() {
                                        0x14E9DBD7U, {destination, source, 8U, 0U});
     CHECK(failed.first.error == HleDispatchError::HandlerFailure);
     CHECK(fixture.memory.read32(destination, MemoryPrivilege::Kernel) == 0U);
+
+    const auto oversized = invoke_catalog(fixture, registry, 0xCAE9ACE6U, "SceLibKernel",
+        0x632980D7U, {destination, 0xAAU, 64U * 1024U * 1024U + 1U, 0U});
+    CHECK(oversized.first.error == HleDispatchError::HandlerFailure);
+    CHECK(fixture.memory.read32(destination, MemoryPrivilege::Kernel) == 0U);
 }
 
 }
