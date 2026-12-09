@@ -1,6 +1,7 @@
 #include "vitabru/armv7/game_boot.hpp"
 #include "vitabru/armv7/import_patcher.hpp"
 #include "vitabru/armv7/module_linker.hpp"
+#include "vitabru/armv7/system_module_provider.hpp"
 
 #include <algorithm>
 #include <array>
@@ -140,6 +141,7 @@ const char* boot_error_name(BootError error)noexcept {
     case BootError::ModuleMetadataFailure:return "module-metadata-failure";
     case BootError::DependencyMissing:return "missing-module-dependency";
     case BootError::ImportPatchFailure:return "import-patch-failure";
+    case BootError::HleServiceInstallFailure:return "hle-service-install-failure";
     case BootError::MainThreadCreationFailure:return "main-thread-creation-failure";
     case BootError::ModuleInitializationFailure:return "module-initialization-failure";
     case BootError::GuestExecutionFailure:return "guest-execution-failure";
@@ -375,6 +377,19 @@ GameBootResult GameBootPipeline::boot(const std::filesystem::path& root,const Ga
 
     if(!transition(BootStage::LoadingSystemModules))
         return fail(BootError::InvalidState,"Could not enter system-module loading");
+
+    const auto hle_install = SceSystemModuleProvider::install_verified_catalog(
+        config.firmware_version, hle_);
+    if (!hle_install) {
+        return fail(BootError::HleServiceInstallFailure,
+            std::string(sce_system_provider_error_name(hle_install.error)) + ": " +
+                hle_install.message);
+    }
+    record(BootError::None,
+        "Verified firmware HLE catalogue " + config.firmware_version +
+        ": registered=" + std::to_string(hle_install.registered_functions) +
+        ", reused=" + std::to_string(hle_install.reused_functions) +
+        ", skipped=" + std::to_string(hle_install.skipped_catalog_entries));
     record(BootError::None,config.preloaded_module_providers.empty()
         ?"No automatic firmware bootstrap is available; only pre-registered HLE services can satisfy imports"
         :"Using caller-supplied, already-loaded module providers; their lifecycle remains caller-owned");
