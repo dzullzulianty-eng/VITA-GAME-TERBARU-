@@ -584,7 +584,7 @@ void test_vfp_unary_compare_and_fpscr_flags() {
     {
         AddressSpace memory; map_ram(memory);
         put_arm(memory, 0U, 0xEEE80A10U); // VMSR FPEXC,r0
-        put_arm(memory, 4U, 0xEEE10A10U); // VMSR FPSCR,r1
+        put_arm(memory, 4U, 0xEEE11A10U); // VMSR FPSCR,r1
         put_arm(memory, 8U, 0xEEF12A10U); // VMRS r2,FPSCR
         put_arm(memory, 12U, 0xEEF1FA10U); // VMRS APSR_nzcv,FPSCR
 
