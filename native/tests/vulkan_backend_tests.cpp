@@ -105,6 +105,10 @@ void vulkan_driver_executes_offscreen_clear_scene_when_available() {
         return;
     }
 
+    VkPhysicalDeviceProperties selected_properties{};
+    vkGetPhysicalDeviceProperties(selected, &selected_properties);
+    std::cout << "[INFO] Vulkan device: " << selected_properties.deviceName << '\\n';
+
     const float priority = 1.0F;
     VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     queue_info.queueFamilyIndex = selected_family;
