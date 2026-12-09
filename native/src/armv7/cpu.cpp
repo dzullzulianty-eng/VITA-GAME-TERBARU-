@@ -22,7 +22,7 @@ void Armv7Cpu::reset(std::uint32_t entry_point, bool thumb) noexcept {
     user_r8_r12_.fill(0U); fiq_r8_r12_.fill(0U); user_sp_lr_.fill(0U);
     fiq_sp_lr_.fill(0U); irq_sp_lr_.fill(0U); supervisor_sp_lr_.fill(0U);
     abort_sp_lr_.fill(0U); undefined_sp_lr_.fill(0U); spsr_.fill(0U);
-    vfp_s_registers_.fill(0U); fpscr_ = 0U; fpexc_ = 0U;
+    vector_register_words_.fill(0U); fpscr_ = 0U; fpexc_ = 0U;
     clear_pending_interrupts(); instruction_count_ = 0U; halted_ = false;
 }
 std::uint32_t Armv7Cpu::register_value(unsigned index) const {
@@ -41,26 +41,47 @@ void Armv7Cpu::set_register(unsigned index, std::uint32_t value) {
     registers_[index] = value;
 }
 std::uint32_t Armv7Cpu::vfp_single_register(unsigned index) const {
-    if (index >= vfp_s_registers_.size())
+    if (index >= 32U)
         throw std::out_of_range("VFP single register index must be between S0 and S31");
-    return vfp_s_registers_[index];
+    return vector_register_words_[index];
 }
 std::uint64_t Armv7Cpu::vfp_double_register(unsigned index) const {
     if (index >= 16U)
         throw std::out_of_range("VFP double register index must be between D0 and D15");
-    return static_cast<std::uint64_t>(vfp_s_registers_[index * 2U]) |
-           (static_cast<std::uint64_t>(vfp_s_registers_[index * 2U + 1U]) << 32U);
+    return static_cast<std::uint64_t>(vector_register_words_[index * 2U]) |
+           (static_cast<std::uint64_t>(vector_register_words_[index * 2U + 1U]) << 32U);
 }
 void Armv7Cpu::set_vfp_single_register(unsigned index, std::uint32_t value) {
-    if (index >= vfp_s_registers_.size())
+    if (index >= 32U)
         throw std::out_of_range("VFP single register index must be between S0 and S31");
-    vfp_s_registers_[index] = value;
+    vector_register_words_[index] = value;
 }
 void Armv7Cpu::set_vfp_double_register(unsigned index, std::uint64_t value) {
     if (index >= 16U)
         throw std::out_of_range("VFP double register index must be between D0 and D15");
-    vfp_s_registers_[index * 2U] = static_cast<std::uint32_t>(value);
-    vfp_s_registers_[index * 2U + 1U] = static_cast<std::uint32_t>(value >> 32U);
+    vector_register_words_[index * 2U] = static_cast<std::uint32_t>(value);
+    vector_register_words_[index * 2U + 1U] = static_cast<std::uint32_t>(value >> 32U);
+}
+std::uint64_t Armv7Cpu::neon_double_register(unsigned index) const {
+    if (index >= 32U) throw std::out_of_range("NEON D register index must be between D0 and D31");
+    return static_cast<std::uint64_t>(vector_register_words_[index * 2U]) |
+           (static_cast<std::uint64_t>(vector_register_words_[index * 2U + 1U]) << 32U);
+}
+Armv7Cpu::NeonQuadRegister Armv7Cpu::neon_quad_register(unsigned index) const {
+    if (index >= 16U) throw std::out_of_range("NEON Q register index must be between Q0 and Q15");
+    const unsigned first = index * 4U;
+    return NeonQuadRegister{vector_register_words_[first], vector_register_words_[first + 1U],
+                            vector_register_words_[first + 2U], vector_register_words_[first + 3U]};
+}
+void Armv7Cpu::set_neon_double_register(unsigned index, std::uint64_t value) {
+    if (index >= 32U) throw std::out_of_range("NEON D register index must be between D0 and D31");
+    vector_register_words_[index * 2U] = static_cast<std::uint32_t>(value);
+    vector_register_words_[index * 2U + 1U] = static_cast<std::uint32_t>(value >> 32U);
+}
+void Armv7Cpu::set_neon_quad_register(unsigned index, const NeonQuadRegister& value) {
+    if (index >= 16U) throw std::out_of_range("NEON Q register index must be between Q0 and Q15");
+    const unsigned first = index * 4U;
+    for (unsigned i = 0U; i < 4U; ++i) vector_register_words_[first + i] = value[i];
 }
 void Armv7Cpu::set_fpexc_enabled(bool enabled) {
     if (mode() == CpuMode::User)

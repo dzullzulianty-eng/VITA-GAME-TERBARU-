@@ -214,8 +214,8 @@ StepStatus Armv7Cpu::execute_vfp(std::uint32_t opcode, std::uint32_t current_add
         const unsigned sn = (((opcode >> 16U) & 0xFU) << 1U) |
                             ((opcode >> 7U) & 1U);
         if (rt == 15U || sn >= 32U) return undefined();
-        if (core_transfer_key == 0x0E000A10U) vfp_s_registers_[sn] = registers_[rt];
-        else registers_[rt] = vfp_s_registers_[sn];
+        if (core_transfer_key == 0x0E000A10U) vector_register_words_[sn] = registers_[rt];
+        else registers_[rt] = vector_register_words_[sn];
         return StepStatus::Executed;
     }
 
@@ -267,14 +267,14 @@ StepStatus Armv7Cpu::execute_vfp(std::uint32_t opcode, std::uint32_t current_add
                 set_vfp_double_register(reg, static_cast<std::uint64_t>(low) |
                                                (static_cast<std::uint64_t>(high) << 32U));
             } else {
-                vfp_s_registers_[reg] = low;
+                vector_register_words_[reg] = low;
             }
         } else if (is_double) {
             const std::uint64_t value = vfp_double_register(reg);
             memory_.write32(address, static_cast<std::uint32_t>(value), memory_privilege());
             memory_.write32(address + 4U, static_cast<std::uint32_t>(value >> 32U), memory_privilege());
         } else {
-            memory_.write32(address, vfp_s_registers_[reg], memory_privilege());
+            memory_.write32(address, vector_register_words_[reg], memory_privilege());
         }
         return StepStatus::Executed;
     }
@@ -310,12 +310,12 @@ StepStatus Armv7Cpu::execute_vfp(std::uint32_t opcode, std::uint32_t current_add
             const unsigned vn = single_source_n(opcode);
             const unsigned vm = single_source_m(opcode);
             if (vd >= 32U || vn >= 32U || vm >= 32U) return undefined();
-            const float lhs = normalize_input(std::bit_cast<float>(vfp_s_registers_[vn]), fpscr_);
-            const float rhs = normalize_input(std::bit_cast<float>(vfp_s_registers_[vm]), fpscr_);
+            const float lhs = normalize_input(std::bit_cast<float>(vector_register_words_[vn]), fpscr_);
+            const float rhs = normalize_input(std::bit_cast<float>(vector_register_words_[vm]), fpscr_);
             const auto [raw, host_flags] = calculate_binary(lhs, rhs, binary_operation, fpscr_);
             accumulate_fp_exceptions(fpscr_, host_flags);
             const float output = flush_result_if_requested(raw, fpscr_);
-            vfp_s_registers_[vd] = std::bit_cast<std::uint32_t>(output);
+            vector_register_words_[vd] = std::bit_cast<std::uint32_t>(output);
         }
         return StepStatus::Executed;
     }
@@ -347,8 +347,8 @@ StepStatus Armv7Cpu::execute_vfp(std::uint32_t opcode, std::uint32_t current_add
             const unsigned vd = single_destination(opcode);
             const unsigned vm = single_source_m(opcode);
             if (vd >= 32U || (compare_register && vm >= 32U)) return undefined();
-            const std::uint32_t lhs_bits = vfp_s_registers_[vd];
-            const std::uint32_t rhs_bits = compare_zero ? 0U : vfp_s_registers_[vm];
+            const std::uint32_t lhs_bits = vector_register_words_[vd];
+            const std::uint32_t rhs_bits = compare_zero ? 0U : vector_register_words_[vm];
             float lhs = normalize_input(std::bit_cast<float>(lhs_bits), fpscr_);
             float rhs = normalize_input(std::bit_cast<float>(rhs_bits), fpscr_);
             unordered = std::isnan(lhs) || std::isnan(rhs);
@@ -396,16 +396,16 @@ StepStatus Armv7Cpu::execute_vfp(std::uint32_t opcode, std::uint32_t current_add
             const unsigned vd = single_destination(opcode);
             const unsigned vm = single_source_m(opcode);
             if (vd >= 32U || vm >= 32U) return undefined();
-            const std::uint32_t bits = vfp_s_registers_[vm];
-            if (vmov) vfp_s_registers_[vd] = bits;
-            else if (vabs) vfp_s_registers_[vd] = bits & 0x7FFFFFFFU;
-            else if (vneg) vfp_s_registers_[vd] = bits ^ 0x80000000U;
+            const std::uint32_t bits = vector_register_words_[vm];
+            if (vmov) vector_register_words_[vd] = bits;
+            else if (vabs) vector_register_words_[vd] = bits & 0x7FFFFFFFU;
+            else if (vneg) vector_register_words_[vd] = bits ^ 0x80000000U;
             else {
                 float input = normalize_input(std::bit_cast<float>(bits), fpscr_);
                 const auto [raw, host_flags] = calculate_sqrt(input, fpscr_);
                 accumulate_fp_exceptions(fpscr_, host_flags);
                 const float output = flush_result_if_requested(raw, fpscr_);
-                vfp_s_registers_[vd] = std::bit_cast<std::uint32_t>(output);
+                vector_register_words_[vd] = std::bit_cast<std::uint32_t>(output);
             }
         }
         return StepStatus::Executed;
@@ -416,7 +416,7 @@ StepStatus Armv7Cpu::execute_vfp(std::uint32_t opcode, std::uint32_t current_add
         const unsigned dd = double_destination(opcode);
         const unsigned sm = single_source_m(opcode);
         if (dd >= 16U || sm >= 32U) return undefined();
-        const float input = std::bit_cast<float>(vfp_s_registers_[sm]);
+        const float input = std::bit_cast<float>(vector_register_words_[sm]);
         set_vfp_double_register(dd, std::bit_cast<std::uint64_t>(static_cast<double>(input)));
         return StepStatus::Executed;
     }
@@ -433,7 +433,7 @@ StepStatus Armv7Cpu::execute_vfp(std::uint32_t opcode, std::uint32_t current_add
         const int conversion_flags = environment.exceptions();
         const float output = flush_result_if_requested(static_cast<float>(converted), fpscr_);
         accumulate_fp_exceptions(fpscr_, conversion_flags);
-        vfp_s_registers_[sd] = std::bit_cast<std::uint32_t>(output);
+        vector_register_words_[sd] = std::bit_cast<std::uint32_t>(output);
         return StepStatus::Executed;
     }
 
